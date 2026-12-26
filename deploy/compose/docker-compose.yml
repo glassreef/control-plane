@@ -80,8 +80,8 @@ services:
       PORT: "8080"
       DATABASE_URL: postgresql://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/${POSTGRES_DB:-reef}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-      GLASSREEF_FAST_MODEL: ${GLASSREEF_FAST_MODEL:-gemini-2.5-flash}
-      GLASSREEF_PRO_MODEL: ${GLASSREEF_PRO_MODEL:-gemini-pro-latest}
+      GLASSREEF_FAST_MODEL: ${GLASSREEF_FAST_MODEL:-gemini-4-hydrogen}
+      GLASSREEF_PRO_MODEL: ${GLASSREEF_PRO_MODEL:-gemini-4-neon}
       GLASSREEF_EMBED_MODEL: ${GLASSREEF_EMBED_MODEL:-gemini-embedding-001}
       GLASSREEF_PUBLIC_BASE_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8080
       GLASSREEF_WEB_PUBLIC_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:4173

@@ -47,8 +47,8 @@ controlPlane:
   serviceType: LoadBalancer
   port: 8080
   publicUrl: "" # defaults to <scheme>://<host>:<port>
-  fastModel: gemini-2.5-flash
-  proModel: gemini-pro-latest
+  fastModel: gemini-4-hydrogen
+  proModel: gemini-4-neon
   embedModel: gemini-embedding-001
   oidcIssuer: ""          # defaults to keycloak publicUrl + /realms/glassreef
   oidcInternalIssuer: ""  # defaults to http://keycloak:8080/realms/glassreef
