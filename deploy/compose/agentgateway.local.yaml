@@ -7,6 +7,25 @@ config:
   readinessAddr: 127.0.0.1:15021
 
 binds:
+  # Internal container-network-only LLM proxy for control-plane (`GLASSREEF_LLM_BASE_URL=http://agentgateway:8085/v1`)
+  # Not published to host ports; external callers on :8080/:8082 still require strict OIDC JWT.
+  - port: 8085
+    listeners:
+      - routes:
+          - name: reef-internal-llm-gemini
+            matches:
+              - path:
+                  pathPrefix: /v1
+            backends:
+              - ai:
+                  name: gemini-internal
+                  provider:
+                    gemini: {}
+                  policies:
+                    backendAuth:
+                      key:
+                        file: /secrets/gemini/api-key
+
   - port: 8080
     listeners:
       - routes:

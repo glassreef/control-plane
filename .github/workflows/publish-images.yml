@@ -113,3 +113,30 @@ jobs:
             --app-version "${{ steps.meta.outputs.version }}" \
             --destination /tmp/charts
           helm push "/tmp/charts/glassreef-stack-${{ steps.meta.outputs.version }}.tgz" oci://ghcr.io/glassreef/charts
+
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-images, publish-helm-chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release create "${TAG}" \
+            --title "GlassReef Control Plane ${TAG}" \
+            --generate-notes \
+            --notes-start-tag "" \
+            --notes "### Published Artifacts
+          - Container Image: \`ghcr.io/glassreef/control-plane:${VERSION}\` (\`linux/amd64\`, \`linux/arm64\`)
+          - Helm Chart: \`oci://ghcr.io/glassreef/charts/glassreef-stack\` (\`${VERSION}\`)
+
+          \`\`\`bash
+          helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack --version ${VERSION} -n glassreef-stack --create-namespace
+          \`\`\`" || gh release edit "${TAG}" --title "GlassReef Control Plane ${TAG}"

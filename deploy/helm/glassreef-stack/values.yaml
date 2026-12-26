@@ -44,7 +44,7 @@ keycloak:
 # 3. GlassReef Control Plane API
 controlPlane:
   replicas: 1
-  image: ghcr.io/glassreef/control-plane:0.1.1
+  image: ghcr.io/glassreef/control-plane:0.2.0
   serviceType: LoadBalancer
   port: 8080
   publicUrl: "" # defaults to <scheme>://<host>:<port>
@@ -80,7 +80,7 @@ agentgateway:
 reefWeb:
   enabled: true
   replicas: 1
-  image: ghcr.io/glassreef/web:0.1.1
+  image: ghcr.io/glassreef/web:0.2.0
   serviceType: LoadBalancer
   port: 4173
   publicUrl: "" # defaults to <scheme>://<host>:<port>
