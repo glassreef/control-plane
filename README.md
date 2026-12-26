@@ -15,7 +15,7 @@ GlassReef gives you a **self-hosted multi-agent workspace** where you keep full 
 - **Autonomous Kanban & Scheduled Routines:** Move a card to `Ready` or schedule a recurring cron brief; agents pick up work reliably, stream progress, and deliver summaries to your Routine Inbox.
 - **Human-in-the-Loop Approvals:** Agents pause and request your click before running mutating external tools, creating schedules, or taking high-risk actions — with a verifiable audit trail of every decision.
 - **Remote MCP & OAuth Connectors:** Connect Notion, Linear, Atlassian, Sentry, GitHub, Slack, Google Calendar, or any custom Streamable HTTP MCP server with encrypted per-workspace token storage.
-- **Mastodon-Style Federation:** Each server is an independent boundary (`1 Server = 1 Reef`). Peer two servers with a one-time invite token to delegate work or send signed webhooks across trust boundaries — and revoke anytime.
+- **Invite-Only Server Peering:** Each server is an independent boundary (`1 Server = 1 Reef`). Peer two servers with a one-time invite token to delegate work or send signed webhooks across trust boundaries — and revoke anytime.
 
 ---
 
