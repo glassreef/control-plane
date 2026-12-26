@@ -155,6 +155,11 @@ def test_dynamic_remote_mcp_discovery_and_audited_call() -> None:
                 "get_connector_token_decrypted",
                 return_value={"accessToken": secret_tok},
             ),
+            patch.object(
+                mcp_cli,
+                "_resolve_host_ips",
+                return_value=[__import__("ipaddress").ip_address("93.184.216.34")],
+            ),
             patch.object(mcp_cli.httpx, "AsyncClient", return_value=mock_client),
             patch("audit.record_audit_event", side_effect=lambda **kw: audit_calls.append(kw)),
         ):

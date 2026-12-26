@@ -934,6 +934,7 @@ def is_tool_allowed_for_profile(profile: dict[str, Any], tool_name: str) -> bool
 
 ALWAYS_APPROVAL_TOOLS = frozenset({"request_human_approval", "create_cron_job", "create_profile"})
 DEFAULT_APPROVAL_REQUIRED_TOOLS = ["create_cron_job", "create_profile"]
+_READ_ONLY_REMOTE_MCP_PREFIXES = ("list_", "get_", "search_", "read_", "describe_", "fetch_", "find_", "query_")
 
 
 def resolve_profile_approval_tools(profile: dict[str, Any]) -> list[str]:
@@ -943,9 +944,29 @@ def resolve_profile_approval_tools(profile: dict[str, Any]) -> list[str]:
     return list(DEFAULT_APPROVAL_REQUIRED_TOOLS)
 
 
+def _is_mutating_remote_mcp_tool(tool_name: str) -> bool:
+    """Return True if a remote MCP tool (`mcp_<server>_<tool>` or `mcp__<server>__<tool>`) is not read-only (R6)."""
+    low = (tool_name or "").strip().lower()
+    if low.startswith("mcp__"):
+        parts = low.split("__", 2)
+        inner = parts[2] if len(parts) == 3 else low
+        return not inner.startswith(_READ_ONLY_REMOTE_MCP_PREFIXES)
+    if low.startswith("mcp_"):
+        parts = low.split("_", 2)
+        inner = parts[2] if len(parts) == 3 else low
+        return not inner.startswith(_READ_ONLY_REMOTE_MCP_PREFIXES)
+    return False
+
+
 def is_tool_approval_required(profile: dict[str, Any], tool_name: str) -> bool:
+    configured = profile.get("approval_required_tools")
     required = resolve_profile_approval_tools(profile)
-    return any(_pattern_matches(p, tool_name) for p in required)
+    if any(_pattern_matches(p, tool_name) for p in required):
+        return True
+    # R6: Unless a profile explicitly overrides approval_required_tools, mutating remote MCP tools require approval.
+    if not isinstance(configured, list) and _is_mutating_remote_mcp_tool(tool_name):
+        return True
+    return False
 
 
 def _remote_mcp_to_declaration(entry: dict[str, Any]) -> genai_types.FunctionDeclaration:

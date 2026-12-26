@@ -127,22 +127,25 @@ def validate_remote_mcp_url(raw_url: str, *, resolve_dns: bool = True) -> str:
 
         if resolve_dns:
             eff_port = port or (443 if scheme == "https" else 80)
-            mocked_client = not isinstance(httpx.AsyncClient, type)
             try:
                 ips = _resolve_host_ips(host, eff_port)
             except socket.gaierror as exc:
-                if mocked_client:
-                    return url
                 raise UnsafeRemoteMcpUrlError(f"Unable to resolve remote MCP hostname: {host}") from exc
             if not ips:
-                if mocked_client:
-                    return url
                 raise UnsafeRemoteMcpUrlError(f"Remote MCP hostname resolved to no addresses: {host}")
             if any(_is_blocked_ip(ip) for ip in ips):
                 raise UnsafeRemoteMcpUrlError(
                     f"Remote MCP host '{host}' resolves to a blocked private/internal IP address"
                 )
     return url
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int]:
+    p = urllib.parse.urlsplit(url)
+    scheme = p.scheme.lower()
+    host = (p.hostname or "").lower()
+    port = p.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
 
 
 async def _safe_mcp_request(
@@ -165,8 +168,16 @@ async def _safe_mcp_request(
         if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
             if hop >= max_redirects:
                 raise UnsafeRemoteMcpUrlError("Too many redirects from remote MCP server.")
+            prev_origin = _origin_tuple(current_url)
             current_url = urllib.parse.urljoin(current_url, resp.headers["location"])
             current_url = validate_remote_mcp_url(current_url)
+            # R7: Strip sensitive auth/cookie headers when redirecting to a different origin
+            if _origin_tuple(current_url) != prev_origin and isinstance(req_kwargs.get("headers"), dict):
+                req_kwargs["headers"] = {
+                    k: v
+                    for k, v in req_kwargs["headers"].items()
+                    if str(k).lower() not in {"authorization", "proxy-authorization", "cookie"}
+                }
             if resp.status_code in (301, 302, 303) and cur_method == "POST":
                 cur_method = "GET"
                 req_kwargs.pop("json", None)

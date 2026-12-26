@@ -15,6 +15,7 @@ secrets:
   postgresPassword: "reef-k8s-dev-pass"
   keycloakAdminPassword: "reef-k8s-admin"
   mcpToken: "reef-k8s-mcp-token"
+  mcpSigningSecret: "reef-k8s-mcp-signing-secret"
   schedulerToken: "reef-k8s-scheduler-token"
   dispatchSecret: "reef-k8s-dispatch-secret"
   wsTicketSecret: "reef-k8s-ws-secret"

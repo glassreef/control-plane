@@ -862,19 +862,34 @@ def _reset_password_login_rate_limits() -> None:
 
 
 def _check_password_login_rate_limit(request: Request, username: str) -> tuple[bool, int]:
-    """Sliding-window rate limiter on POST /auth/password-login keyed by IP and username (M9)."""
+    """Sliding-window rate limiter on POST /auth/password-login keyed by IP and username (M9, N3)."""
     max_attempts = max(1, int(os.getenv("GLASSREEF_PASSWORD_LOGIN_MAX_ATTEMPTS", "10")))
     window_sec = max(1, int(os.getenv("GLASSREEF_PASSWORD_LOGIN_WINDOW_SEC", "60")))
-    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    client_ip = xff or (request.client.host if request.client else "") or "unknown"
+    trust_proxy = os.getenv("GLASSREEF_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes"}
+    client_ip = (request.client.host if request.client else "") or "unknown"
+    if trust_proxy:
+        xff_parts = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
+        if xff_parts:
+            # Rightmost entry is appended by the trusted reverse proxy (cannot be spoofed by client)
+            client_ip = xff_parts[-1]
     keys = (f"ip:{client_ip}", f"user:{username.strip().lower()}")
     now = time.monotonic()
     cutoff = now - window_sec
 
     with _PASSWORD_LOGIN_LOCK:
+        # Periodically evict expired keys so the rate-limit table stays bounded (N3)
+        if len(_PASSWORD_LOGIN_ATTEMPTS) > 1000:
+            stale_keys = [k for k, vals in _PASSWORD_LOGIN_ATTEMPTS.items() if not vals or vals[-1] <= cutoff]
+            for sk in stale_keys:
+                _PASSWORD_LOGIN_ATTEMPTS.pop(sk, None)
+            while len(_PASSWORD_LOGIN_ATTEMPTS) > 10000:
+                _PASSWORD_LOGIN_ATTEMPTS.pop(next(iter(_PASSWORD_LOGIN_ATTEMPTS)))
         for k in keys:
             bucket = [ts for ts in _PASSWORD_LOGIN_ATTEMPTS.get(k, []) if ts > cutoff]
-            _PASSWORD_LOGIN_ATTEMPTS[k] = bucket
+            if bucket:
+                _PASSWORD_LOGIN_ATTEMPTS[k] = bucket
+            else:
+                _PASSWORD_LOGIN_ATTEMPTS.pop(k, None)
             if len(bucket) >= max_attempts:
                 retry_after = max(1, int(window_sec - (now - bucket[0])) + 1)
                 return False, retry_after
@@ -1853,6 +1868,7 @@ async def list_cron_jobs():
 
 @app.post("/api/cron/jobs")
 async def create_cron_job_rest(request: Request):
+    _require_tenant_admin(request)
     body = await request.json()
     state = store.load()
     job = {
@@ -1872,6 +1888,7 @@ async def create_cron_job_rest(request: Request):
 
 @app.put("/api/cron/jobs/{job_id}")
 async def update_cron_job_rest(job_id: str, request: Request):
+    _require_tenant_admin(request)
     body = await request.json()
     state = store.load()
     for j in state.get("cron_jobs", []):
@@ -1885,7 +1902,8 @@ async def update_cron_job_rest(job_id: str, request: Request):
 
 
 @app.post("/api/cron/jobs/{job_id}/pause")
-async def pause_cron_job(job_id: str):
+async def pause_cron_job(job_id: str, request: Request):
+    _require_tenant_admin(request)
     state = store.load()
     for j in state.get("cron_jobs", []):
         if j["id"] == job_id:
@@ -1896,7 +1914,8 @@ async def pause_cron_job(job_id: str):
 
 
 @app.post("/api/cron/jobs/{job_id}/resume")
-async def resume_cron_job(job_id: str):
+async def resume_cron_job(job_id: str, request: Request):
+    _require_tenant_admin(request)
     state = store.load()
     for j in state.get("cron_jobs", []):
         if j["id"] == job_id:
@@ -1907,7 +1926,8 @@ async def resume_cron_job(job_id: str):
 
 
 @app.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str):
+async def delete_cron_job(job_id: str, request: Request):
+    _require_tenant_admin(request)
     state = store.load()
     before = len(state.get("cron_jobs", []))
     state["cron_jobs"] = [j for j in state.get("cron_jobs", []) if j["id"] != job_id]
@@ -1920,6 +1940,7 @@ async def delete_cron_job(job_id: str):
 @app.post("/api/cron/jobs/{job_id}/trigger")
 @app.post("/api/cron/jobs/{job_id}/run")
 async def trigger_cron_job(job_id: str, request: Request):
+    _require_tenant_admin(request)
     state = store.load()
     job = next((j for j in state.get("cron_jobs", []) if j["id"] == job_id), None)
     if not job:
@@ -2310,7 +2331,8 @@ async def curator_status():
 
 
 @app.post("/api/curator/pause")
-async def curator_pause():
+async def curator_pause(request: Request):
+    _require_tenant_admin(request)
     state = store.load()
     c = state.setdefault("curator", {"paused": False})
     c["paused"] = not bool(c.get("paused", False))
@@ -2319,7 +2341,8 @@ async def curator_pause():
 
 
 @app.post("/api/curator/run")
-async def curator_run(force: bool = Query(True), focus: str = Query("")):
+async def curator_run(request: Request, force: bool = Query(True), focus: str = Query("")):
+    _require_tenant_admin(request)
     outcome = await run_curator_graph(force=force, focus=focus)
     return {"ok": True, "outcome": outcome}
 
@@ -2335,6 +2358,7 @@ async def api_list_memory(request: Request, tier: str | None = None, profile: st
 
 @app.post("/api/memory")
 async def api_add_memory(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = await request.json()
     saved = add_memory_entry(

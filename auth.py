@@ -382,7 +382,7 @@ def verify_oidc_token(
         )
         if raw_tenant:
             tenant = str(raw_tenant).strip()
-        elif os.getenv("GLASSREEF_REQUIRE_TENANT_CLAIM", "").strip().lower() in {"1", "true", "yes"}:
+        elif os.getenv("GLASSREEF_REQUIRE_TENANT_CLAIM", "true").strip().lower() not in {"0", "false", "no"}:
             raise HTTPException(
                 status_code=403,
                 detail="OIDC token is missing a required tenant claim (tenant_id / org_id / tid).",
@@ -479,15 +479,16 @@ def mint_profile_identity_jwt(
 
 
 def _mcp_token_signing_secret() -> str:
+    # R5: Prefer dedicated control-plane-only signing secret over shared MCP_TOKEN
     secret = (
         os.getenv("GLASSREEF_MCP_SIGNING_SECRET", "").strip()
-        or os.getenv("GLASSREEF_MCP_TOKEN", "").strip()
         or os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip()
         or get_vault_master_key()
+        or os.getenv("GLASSREEF_MCP_TOKEN", "").strip()
     )
     if not secret:
         if is_oidc_enabled():
-            raise RuntimeError("GLASSREEF_MCP_TOKEN or GLASSREEF_VAULT_MASTER_KEY is required to sign per-tenant MCP tokens")
+            raise RuntimeError("GLASSREEF_MCP_SIGNING_SECRET or GLASSREEF_VAULT_MASTER_KEY is required to sign per-tenant MCP tokens")
         secret = "reef-dev-mcp-signing-secret"
     return secret
 

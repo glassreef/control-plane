@@ -9,7 +9,6 @@ Tables (all protected by ENABLE + FORCE ROW LEVEL SECURITY on `tenant_id`):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import queue
@@ -454,38 +453,91 @@ def load_tenant_state_pg(tenant_id: str = DEFAULT_TENANT_ID) -> dict[str, Any] |
             return dict(row["state"]) if row else None
 
 
-_LAST_SYNCED_DIGESTS: dict[str, dict[str, str]] = {}
+from collections import OrderedDict
 
 
-def _row_digest(obj: Any) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+class StateConflictError(RuntimeError):
+    """Raised when optimistic concurrency check on state_rev fails (R3)."""
 
 
-def save_tenant_state_pg(state: dict[str, Any], tenant_id: str = DEFAULT_TENANT_ID) -> None:
+_LAST_SYNCED_DIGESTS: OrderedDict[str, OrderedDict[str, str]] = OrderedDict()
+_MAX_SYNCED_TENANTS = 256
+_MAX_SYNCED_KEYS_PER_TENANT = 5000
+
+
+def _get_tenant_sync_cache(tenant_id: str) -> OrderedDict[str, str]:
+    cache = _LAST_SYNCED_DIGESTS.get(tenant_id)
+    if cache is None:
+        cache = OrderedDict()
+        _LAST_SYNCED_DIGESTS[tenant_id] = cache
+        while len(_LAST_SYNCED_DIGESTS) > _MAX_SYNCED_TENANTS:
+            _LAST_SYNCED_DIGESTS.popitem(last=False)
+    else:
+        _LAST_SYNCED_DIGESTS.move_to_end(tenant_id)
+    return cache
+
+
+def _mark_synced_key(cache: OrderedDict[str, str], key: str, val: str = "1") -> None:
+    cache[key] = val
+    cache.move_to_end(key)
+    while len(cache) > _MAX_SYNCED_KEYS_PER_TENANT:
+        cache.popitem(last=False)
+
+
+def save_tenant_state_pg(
+    state: dict[str, Any],
+    tenant_id: str = DEFAULT_TENANT_ID,
+    *,
+    expected_rev: int | None = None,
+) -> None:
     if not is_postgres_enabled():
         return
-    synced = _LAST_SYNCED_DIGESTS.setdefault(tenant_id, {})
+    synced = _get_tenant_sync_cache(tenant_id)
     with tenant_conn(tenant_id) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO tenant_state (tenant_id, state, updated_at)
-                VALUES (%s, %s::jsonb, now())
-                ON CONFLICT (tenant_id)
-                DO UPDATE SET state = EXCLUDED.state, updated_at = now()
-                """,
-                (tenant_id, json.dumps(state)),
-            )
-            # Incremental relational dual-write: only upsert changed/new rows (M7)
+            state_json = json.dumps(state)
+            if expected_rev is not None and expected_rev > 0:
+                cur.execute(
+                    """
+                    UPDATE tenant_state
+                    SET state = %s::jsonb, updated_at = now()
+                    WHERE tenant_id = %s
+                      AND COALESCE((state->>'state_rev')::int, 0) = %s
+                    """,
+                    (state_json, tenant_id, int(expected_rev)),
+                )
+                if (cur.rowcount or 0) == 0:
+                    cur.execute("SELECT (state->>'state_rev')::int AS rev FROM tenant_state WHERE tenant_id = %s", (tenant_id,))
+                    existing = cur.fetchone()
+                    if existing is not None:
+                        raise StateConflictError(
+                            f"Concurrent state update for tenant '{tenant_id}' (expected rev {expected_rev}, found {existing['rev']})"
+                        )
+                    cur.execute(
+                        """
+                        INSERT INTO tenant_state (tenant_id, state, updated_at)
+                        VALUES (%s, %s::jsonb, now())
+                        ON CONFLICT (tenant_id)
+                        DO UPDATE SET state = EXCLUDED.state, updated_at = now()
+                        """,
+                        (tenant_id, state_json),
+                    )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO tenant_state (tenant_id, state, updated_at)
+                    VALUES (%s, %s::jsonb, now())
+                    ON CONFLICT (tenant_id)
+                    DO UPDATE SET state = EXCLUDED.state, updated_at = now()
+                    """,
+                    (tenant_id, state_json),
+                )
+            # N2: Always upsert kanban_tasks with SQL IS DISTINCT FROM guard (multi-instance safe)
             for bslug, board in (state.get("boards") or {}).items():
                 if not isinstance(board, dict):
                     continue
                 for t in board.get("tasks") or []:
                     if not isinstance(t, dict) or not t.get("id"):
-                        continue
-                    cache_key = f"task:{bslug}:{t['id']}"
-                    dig = _row_digest(t)
-                    if synced.get(cache_key) == dig:
                         continue
                     cur.execute(
                         """
@@ -503,6 +555,14 @@ def save_tenant_state_pg(state: dict[str, Any], tenant_id: str = DEFAULT_TENANT_
                             qa_verdict = EXCLUDED.qa_verdict,
                             comments = EXCLUDED.comments,
                             updated_at = now()
+                        WHERE kanban_tasks.title IS DISTINCT FROM EXCLUDED.title
+                           OR kanban_tasks.body IS DISTINCT FROM EXCLUDED.body
+                           OR kanban_tasks.status IS DISTINCT FROM EXCLUDED.status
+                           OR kanban_tasks.assignee IS DISTINCT FROM EXCLUDED.assignee
+                           OR kanban_tasks.priority IS DISTINCT FROM EXCLUDED.priority
+                           OR kanban_tasks.evidence IS DISTINCT FROM EXCLUDED.evidence
+                           OR kanban_tasks.qa_verdict IS DISTINCT FROM EXCLUDED.qa_verdict
+                           OR kanban_tasks.comments IS DISTINCT FROM EXCLUDED.comments
                         """,
                         (
                             tenant_id,
@@ -518,7 +578,6 @@ def save_tenant_state_pg(state: dict[str, Any], tenant_id: str = DEFAULT_TENANT_
                             json.dumps(t.get("comments") or []),
                         ),
                     )
-                    synced[cache_key] = dig
             for sid, sess in (state.get("sessions") or {}).items():
                 if not isinstance(sess, dict):
                     continue
@@ -538,7 +597,7 @@ def save_tenant_state_pg(state: dict[str, Any], tenant_id: str = DEFAULT_TENANT_
                         """,
                         (tenant_id, str(sid), prof, mid, str(m.get("role") or "user"), str(m.get("content") or "")),
                     )
-                    synced[cache_key] = "1"
+                    _mark_synced_key(synced, cache_key)
             for rid, evs in (state.get("room_events") or {}).items():
                 if not isinstance(evs, list):
                     continue
@@ -565,7 +624,7 @@ def save_tenant_state_pg(state: dict[str, Any], tenant_id: str = DEFAULT_TENANT_
                             json.dumps(ev.get("payload") or {}),
                         ),
                     )
-                    synced[cache_key] = "1"
+                    _mark_synced_key(synced, cache_key)
 
 
 def get_relational_db_stats(tenant_id: str = DEFAULT_TENANT_ID) -> dict[str, Any]:

@@ -34,6 +34,7 @@ from oauth_providers import (
 from routers.deps import (
     GATEWAY_PUBLIC_URL,
     request_tenant_id as _request_tenant_id,
+    require_tenant_admin as _require_tenant_admin,
     resolve_public_base as _resolve_public_base,
 )
 from state_store import store
@@ -145,6 +146,7 @@ async def api_list_connectors(request: Request):
 
 @router.post("/api/connectors/{provider}/oauth/start")
 async def api_connector_oauth_start(provider: str, request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = {}
     try:
@@ -210,6 +212,7 @@ async def api_list_remote_mcp_tools(request: Request):
 
 @router.post("/api/mcp/remote")
 async def api_register_remote_mcp(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = await request.json()
     name = str(body.get("name") or "").strip()
@@ -231,6 +234,7 @@ async def api_register_remote_mcp(request: Request):
 
 @router.post("/api/mcp/remote/{server_name}/oauth/start")
 async def api_remote_mcp_oauth_start(server_name: str, request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body: dict[str, Any] = {}
     try:
@@ -274,6 +278,7 @@ async def api_remote_mcp_oauth_callback(
 
 @router.post("/api/connectors/{provider}/credentials")
 async def api_connector_save_credentials(provider: str, request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body: dict[str, Any] = {}
     try:
@@ -324,6 +329,7 @@ async def api_connector_test(connection_id: str, request: Request):
 
 @router.delete("/api/connectors/{connection_id}")
 async def api_connector_disconnect(connection_id: str, request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     deleted = delete_connector_token(connection_id, tenant_id=tenant_id)
     return {"ok": True, "disconnected": connection_id, "deleted": deleted, "tenantId": tenant_id}

@@ -77,6 +77,11 @@ spec:
                 secretKeyRef:
                   name: {{ include "glassreef-stack.secretName" . }}
                   key: GLASSREEF_MCP_TOKEN
+            - name: GLASSREEF_MCP_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_MCP_SIGNING_SECRET
             - name: GLASSREEF_CONNECT_API_TOKEN
               valueFrom:
                 secretKeyRef:

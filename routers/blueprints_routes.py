@@ -33,6 +33,7 @@ router = APIRouter()
 
 @router.post("/api/sandbox/jobs")
 async def api_launch_sandbox_job(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = await request.json()
     command = str(body.get("command") or "").strip()

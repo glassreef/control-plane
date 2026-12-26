@@ -466,9 +466,10 @@ class StateStore:
     def save(self, state: dict[str, Any], tenant_id: str | None = None) -> None:
         eff_tenant = tenant_id or get_active_tenant_id()
         with self._lock:
-            state["state_rev"] = int(state.get("state_rev") or 0) + 1
+            prev_rev = int(state.get("state_rev") or 0)
+            state["state_rev"] = prev_rev + 1
             if is_postgres_enabled():
-                save_tenant_state_pg(state, eff_tenant)
+                save_tenant_state_pg(state, eff_tenant, expected_rev=prev_rev if prev_rev > 0 else None)
                 return
             payload = json.dumps(state, indent=2)
             if self._gcs_client and self._bucket_name:
