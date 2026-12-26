@@ -59,9 +59,8 @@ def _get_genai_client(api_version: str | None = None) -> genai.Client:
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
-    if api_version:
-        return genai.Client(api_key=api_key, http_options={"api_version": api_version})
-    return genai.Client(api_key=api_key)
+    eff_version = api_version or os.getenv("GEMINI_API_VERSION", "v1beta")
+    return genai.Client(api_key=api_key, http_options={"api_version": eff_version})
 
 
 def _resolve_github_token() -> tuple[dict[str, Any] | None, str]:
