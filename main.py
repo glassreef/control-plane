@@ -101,7 +101,7 @@ PUBLIC_BASE_URL = (os.getenv("GLASSREEF_PUBLIC_BASE_URL") or os.getenv("PUBLIC_B
 
 # Tracks rooms currently being driven by LangGraph Supervisor
 _working_rooms: set[str] = set()
-# Session-idle auto-Curator debounce timers & tool-call counters (Hermes creation_nudge_interval pattern)
+# Session-idle auto-Curator debounce timers & tool-call counters (GlassReef creation_nudge_interval pattern)
 _session_tool_counts: dict[str, int] = {}
 _session_idle_timers: dict[str, asyncio.Task[Any]] = {}
 CURATOR_TOOL_THRESHOLD = int(os.getenv("CURATOR_TOOL_THRESHOLD", "3"))

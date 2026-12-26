@@ -1205,7 +1205,7 @@ async def run_fast_langgraph_chat(
                 store.save(st)
                 result_str = json.dumps({"decision": choice, "approved": choice in {"allow_once", "allow_always"}})
             elif tool_name == "create_cron_job":
-                # Governed Cron Consent (like Hermes cronjob_consent.py): always ask human before scheduling!
+                # Governed Cron Consent (like GlassReef cronjob_consent.py): always ask human before scheduling!
                 decision = await request_approval(
                     {
                         "tool_name": "create_cron_job",
@@ -1248,7 +1248,7 @@ async def run_fast_langgraph_chat(
                     slug = str(tool_args.get("name", "specialist")).strip().lower().replace(" ", "-")
                     disp = str(tool_args.get("display_name") or slug.title())
                     desc = str(tool_args.get("description") or "Specialist agent")
-                    skills = list(tool_args.get("skills") or ["hermes-kanban-dispatch"])
+                    skills = list(tool_args.get("skills") or ["kanban-dispatch"])
                     model = str(tool_args.get("model") or FAST_MODEL)
                     soul_md = str(
                         tool_args.get("soul_md")
@@ -1670,7 +1670,7 @@ def _build_durable_hitl_graph() -> StateGraph:
             slug = str(tool_args.get("name", "specialist")).strip().lower().replace(" ", "-")
             disp = str(tool_args.get("display_name") or slug.title())
             desc = str(tool_args.get("description") or "Specialist agent")
-            skills = list(tool_args.get("skills") or ["hermes-kanban-dispatch"])
+            skills = list(tool_args.get("skills") or ["kanban-dispatch"])
             model = str(tool_args.get("model") or FAST_MODEL)
             soul_md = str(tool_args.get("soul_md") or f"# {disp}\n\nYou are {disp}: {desc}\n")
             new_prof = {

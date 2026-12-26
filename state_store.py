@@ -99,7 +99,7 @@ def build_initial_state() -> dict[str, Any]:
                 "allowed_tools": ["*"],
                 "denied_tools": [],
                 "description": "Software Factory Orchestrator — coordinates R&D, Architecture, Build, QA, and Retro",
-                "skills": ["factory-spec-intake", "hermes-kanban-dispatch", "software-factory-ops", "rd-weekly-pick"],
+                "skills": ["factory-spec-intake", "kanban-dispatch", "software-factory-ops", "rd-weekly-pick"],
                 "soul": (
                     "# GlassReef — Software Factory Orchestrator\n\n"
                     "You are GlassReef: disciplined, systems-minded, and relentlessly focused on the continuous self-improving factory loop "

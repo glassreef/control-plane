@@ -5,7 +5,7 @@ version: 3.2.0
 author: GlassReef
 license: MIT
 metadata:
-  hermes:
+  glassreef:
     category: workers
 ---
 

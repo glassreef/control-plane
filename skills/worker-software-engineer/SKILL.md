@@ -5,7 +5,7 @@ version: 3.0.0
 author: GlassReef
 license: MIT
 metadata:
-  hermes:
+  glassreef:
     category: workers
 ---
 
@@ -33,11 +33,11 @@ Outside graph-managed sessions, material uncertainty still must not be guessed: 
 
 Self-verify and repair within scope and the task budget (normally at most five attempts); do not rerun a passed gate mid-work unless later edits affect it, but always rerun every declared gate once on the final committed CAND (clean tree) and report that run's exact command, exit code and counts. A gate result from before the last edit is not evidence (MIO-C1: lint reported clean, failed in QA). Run test gates with `LANGSMITH_TRACING`/`LANGCHAIN_TRACING_V2` unset: your profile's tracing settings otherwise leak into the code under test. Missing critical context, genuine blockers or exhausted retries must be surfaced through the supported lifecycle. Do not silently guess irreversible decisions or loop forever.
 
-Outside graph-managed worker sessions, only the top-level worker owning a card may transition it through installed Hermes interfaces on its pinned explicit board. A delegated helper/reviewer returns findings to its parent and never escapes restrictions by clearing markers or editing SQLite. Use a supported review handoff when review is required; use a blocker operation for a genuine blocker. Never complete unfinished work merely to advance dependents. No board task means no invented completion call.
+Outside graph-managed worker sessions, only the top-level worker owning a card may transition it through installed GlassReef interfaces on its pinned explicit board. A delegated helper/reviewer returns findings to its parent and never escapes restrictions by clearing markers or editing SQLite. Use a supported review handoff when review is required; use a blocker operation for a genuine blocker. Never complete unfinished work merely to advance dependents. No board task means no invented completion call.
 
 For normal candidate completion (not a material graph RFI), return exact candidate SHA/branch or dirty state; intentional files; commands, counts including skips and exit codes; raw artifact paths; criterion-by-criterion disposition; remaining limitations. Summaries are evidence leads, not proof. Record unrelated findings for the owner; do not automatically create/dispatch side-quest cards. Implementation completion does not authorize merge, push, installation, deployment or production migration.
 
-Factory builders work on the profile model; Claude Code CLI and Hermes are the local coding tools. Use HANDOFF.md for multi-agent continuity (Entire.io is no longer used; do not enable it). Do not assume a worker has extra delegation, browser, memory or scheduling permissions from this skill; actual granted tool access and task scope govern.
+Factory builders work on the profile model; Claude Code CLI and GlassReef are the local coding tools. Use HANDOFF.md for multi-agent continuity (Entire.io is no longer used; do not enable it). Do not assume a worker has extra delegation, browser, memory or scheduling permissions from this skill; actual granted tool access and task scope govern.
 
 ## GlassReef Runtime Binding
 - On **GlassReef Control Plane**, tenant and board routing are enforced automatically via Postgres RLS and `agentgateway.dev`.

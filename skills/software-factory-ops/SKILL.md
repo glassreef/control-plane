@@ -5,7 +5,7 @@ version: 3.0.0
 author: GlassReef
 license: MIT
 metadata:
-  hermes:
+  glassreef:
     category: devops
 ---
 
@@ -71,7 +71,7 @@ Only this workspace's control plane and board are operated here. GlassReef owns 
 
 Host-discovery sensors require native execution: container process tables and application paths test a different system. Use disposable Compose for downstream service integration. For ai-companions, local Compose evidence is migration/schema/service-bound logic only, not proof of the Fly-deployed application. Native target validation, installed binary digest parity, source promotion and deployment remain separate claims.
 
-Read references/local-operations.md for preserved operational judgment. Intake: factory-spec-intake. Lifecycle: hermes-kanban-dispatch. Independent review/promotion: factory-qc-gating. Engine boundaries: agent-skill-engine-boundary.
+Read references/local-operations.md for preserved operational judgment. Intake: factory-spec-intake. Lifecycle: kanban-dispatch. Independent review/promotion: factory-qc-gating. Engine boundaries: agent-skill-engine-boundary.
 
 ## GlassReef Runtime Binding
 - On **GlassReef Control Plane**, tenant and board routing are enforced automatically via Postgres RLS and `agentgateway.dev`.

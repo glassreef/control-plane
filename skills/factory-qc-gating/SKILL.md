@@ -5,7 +5,7 @@ version: 3.0.0
 author: GlassReef
 license: MIT
 metadata:
-  hermes:
+  glassreef:
     category: devops
 ---
 

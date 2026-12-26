@@ -1,6 +1,6 @@
 """Python LangGraph Self-Review Curator `StateGraph`.
 
-Replicates Hermes's periodic session self-review and auto-skill creation/updating:
+Replicates GlassReef's periodic session self-review and auto-skill creation/updating:
 1. `collect_delta` ($0 pre-LLM filter): gathers recent 1:1 chat messages, War Room
    events, and Kanban comments since the last curator run. Exits at $0 if empty.
 2. `distill_proposal`: uses Gemini (`gemini-4-neon`) with structured JSON output

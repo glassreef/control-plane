@@ -1,6 +1,6 @@
 """Custom Keycloak / Multi-Issuer OIDC JWKS authentication & tenant context extraction.
 
-- Strictly keeps `GET /api/status` and `GET /api/health` anonymous (Hermes wire contract).
+- Strictly keeps `GET /api/status` and `GET /api/health` anonymous (GlassReef wire contract).
 - When `GLASSREEF_OIDC_ISSUER` (primary) and/or `GLASSREEF_OIDC_FEDERATED_ISSUERS` (JSON array) are set,
   enforces Bearer JWT verification against the matching trusted issuer's JWKS endpoint
   (Keycloak, Microsoft Entra ID, Okta, Google, or custom OIDC/SPIFFE) on all `/api/*` REST routes
