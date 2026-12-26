@@ -4,6 +4,9 @@ Run the entire GlassReef stack locally or on a private LAN/on-prem Linux/macOS h
 
 ## Quickstart
 
+### 1. Prebuilt Images (End-Users & Self-Hosters — No Source Build)
+Pulls published multi-arch images (`ghcr.io/glassreef/control-plane`, `ghcr.io/glassreef/web`) plus pinned official upstream OSS containers (`quay.io/keycloak/keycloak:26.8.4`, `ghcr.io/agentgateway/agentgateway`, `pgvector/pgvector:pg16`, `rustfs/rustfs`, `otel-collector`, `jaeger`):
+
 ```bash
 cd deploy/compose
 cp .env.example .env
@@ -14,7 +17,17 @@ mkdir -p secrets
 printf '%s' "${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}" > secrets/mcp-token
 printf '%s' "${GOOGLE_API_KEY:-dev-placeholder}" > secrets/gemini-api-key
 
-# Boot the stack (vault-key-init auto-generates a 32-byte Fernet master key on first boot)
+# Pull & boot the stack (vault-key-init auto-generates a 32-byte Fernet master key on first boot)
+docker compose pull && docker compose up -d
+
+# Seed the local Keycloak operator (`dev` / `reef-local-dev`)
+./seed-local-user.sh
+```
+
+### 2. Contributor / Local Dev Build (From Source)
+When hacking on `control-plane` or `../platform` locally, rebuild the two GlassReef services from source while keeping upstream OSS containers pinned:
+
+```bash
 docker compose up -d --build
 ```
 

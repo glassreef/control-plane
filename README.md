@@ -10,15 +10,37 @@ Runs identically on **Local / Private Docker Compose**, **Kubernetes (Helm: OrbS
 
 ## Quickstart (Local Docker Compose)
 
+### Option A: Prebuilt Images (Recommended for Users & Self-Hosters)
+Pulls multi-arch (`linux/amd64`, `linux/arm64`) GlassReef images from GHCR (`ghcr.io/glassreef/control-plane`, `ghcr.io/glassreef/web`) alongside pinned official upstream images (`quay.io/keycloak/keycloak:26.8.4`, `ghcr.io/agentgateway/agentgateway`, `pgvector/pgvector:pg16`, `rustfs/rustfs`, `otel-collector`, `jaeger`) — no local builds required:
+
 ```bash
 cd deploy/compose
 cp .env.example .env   # set GOOGLE_API_KEY
-mkdir -p secrets && printf '%s' "reef-local-mcp-token" > secrets/mcp-token
-docker compose up -d --build
+mkdir -p secrets
+printf '%s' "reef-local-mcp-token" > secrets/mcp-token
+printf '%s' "${GOOGLE_API_KEY:-dev-placeholder}" > secrets/gemini-api-key
+docker compose pull && docker compose up -d
 ./seed-local-user.sh   # creates local Keycloak user `dev` / `reef-local-dev`
 ```
 
-All ports bind to `127.0.0.1` by default (`4173` GlassReef Web, `8080` Control Plane API, `8081` Keycloak, `8082` AgentGateway, `9000/9001` RustFS S3, `16686` Jaeger). See [deploy/compose/README.md](./deploy/compose/README.md).
+### Option B: Contributor / Local Source Build
+Clone `glassreef/platform` next to `glassreef/control-plane` (`../platform`) and build GlassReef images locally:
+
+```bash
+cd deploy/compose
+docker compose up -d --build
+./seed-local-user.sh
+```
+
+### Kubernetes (Helm OCI Chart)
+```bash
+helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
+  --version 0.1.0 -n glassreef-stack --create-namespace \
+  -f deploy/helm/glassreef-stack/values-orbstack.yaml \
+  --set-string secrets.googleApiKey="$GOOGLE_API_KEY"
+```
+
+All Compose ports bind to `127.0.0.1` by default (`4173` GlassReef Web, `8080` Control Plane API, `8081` Keycloak, `8082` AgentGateway, `9000/9001` RustFS S3, `16686` Jaeger). See [deploy/compose/README.md](./deploy/compose/README.md) and [deploy/helm/glassreef-stack/README.md](./deploy/helm/glassreef-stack/README.md).
 
 ---
 

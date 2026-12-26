@@ -34,7 +34,7 @@ postgres:
 # 2. Keycloak 26 OIDC IdP (set enabled: false when using Entra ID / Okta / external Keycloak)
 keycloak:
   enabled: true
-  image: ghcr.io/glassreef/keycloak:0.1.0
+  image: quay.io/keycloak/keycloak:26.8.4
   adminUser: admin
   serviceType: LoadBalancer
   port: 8081
@@ -70,7 +70,7 @@ controlPlane:
 agentgateway:
   enabled: true
   replicas: 1
-  image: ghcr.io/glassreef/agentgateway:0.1.0
+  image: ghcr.io/agentgateway/agentgateway@sha256:4c5fcb63706fc4dd0964c14198cf6414d5a6c8f3c344ed402da555dd8b2448b5
   serviceType: LoadBalancer
   port: 8082
   publicUrl: "" # defaults to <scheme>://<host>:<port>

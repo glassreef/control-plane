@@ -25,12 +25,6 @@ jobs:
           - name: control-plane
             context: .
             dockerfile: Dockerfile
-          - name: keycloak
-            context: deploy/keycloak
-            dockerfile: deploy/keycloak/Dockerfile
-          - name: agentgateway
-            context: deploy/agentgateway
-            dockerfile: deploy/agentgateway/Dockerfile
 
     steps:
       - name: Checkout repository

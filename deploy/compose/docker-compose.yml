@@ -18,14 +18,12 @@ services:
       retries: 15
 
   keycloak:
-    image: ghcr.io/glassreef/keycloak:${GLASSREEF_IMAGE_TAG:-latest}
-    build:
-      context: ../keycloak
-      dockerfile: Dockerfile
+    image: quay.io/keycloak/keycloak:26.8.4
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+    command: ["start", "--import-realm"]
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -36,9 +34,12 @@ services:
       KC_HOSTNAME: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8081
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
     ports:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8081:8080"
+    volumes:
+      - ../keycloak/glassreef-realm.json:/opt/keycloak/data/import/glassreef-realm.json:ro
     healthcheck:
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3 && grep -q UP <&3"]
       interval: 10s
@@ -122,10 +123,8 @@ services:
       retries: 15
 
   agentgateway:
-    image: ghcr.io/glassreef/agentgateway:${GLASSREEF_IMAGE_TAG:-latest}
-    build:
-      context: ../agentgateway
-      dockerfile: Dockerfile
+    image: ghcr.io/agentgateway/agentgateway@sha256:4c5fcb63706fc4dd0964c14198cf6414d5a6c8f3c344ed402da555dd8b2448b5
+    command: ["-f", "/config/config.yaml"]
     restart: unless-stopped
     depends_on:
       control-plane:
