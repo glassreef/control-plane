@@ -1,0 +1,31 @@
+[project]
+name = "glassreef-control-plane"
+version = "0.1.0"
+description = "GlassReef Control Plane — Sovereign, federated glass-wall reefs for autonomous AI agent fleets (FastAPI + LangGraph + Postgres RLS + pgvector + Streamable HTTP MCP)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "google-genai>=3.0.0",
+    "google-cloud-storage>=2.18.0",
+    "mcp>=2.0.0",
+    "starlette>=0.46.0",
+    "langgraph>=0.3.0",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "psycopg[binary]>=3.2.0",
+    "PyJWT[crypto]>=2.10.0",
+    "PyYAML>=6.0",
+    "httpx>=0.28.0",
+    "opentelemetry-api>=1.30.0",
+    "opentelemetry-sdk>=1.30.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30.0",
+    "opentelemetry-exporter-gcp-trace>=1.8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "pyflakes>=3.2.0",
+]

@@ -1,0 +1,174 @@
+# Local / Private Host AgentGateway Configuration
+# Routes `/mcp`, `/a2a`, `/v1`, `/api/status`, and `/api/webhooks/` to the local Docker Compose
+# control-plane and validates RS256 JWTs against local Keycloak.
+config:
+  adminAddr: 127.0.0.1:15000
+  statsAddr: 127.0.0.1:15020
+  readinessAddr: 127.0.0.1:15021
+
+binds:
+  - port: 8080
+    listeners:
+      - routes:
+          - name: reef-status
+            matches:
+              - path:
+                  exact: /api/status
+            backends:
+              - host: control-plane:8080
+
+          - name: reef-agent-card
+            matches:
+              - path:
+                  exact: /.well-known/agent.json
+            backends:
+              - host: control-plane:8080
+
+          - name: glassreef-webhooks
+            matches:
+              - path:
+                  pathPrefix: /api/webhooks/
+            backends:
+              - host: control-plane:8080
+
+          - name: reef-federation
+            matches:
+              - path:
+                  pathPrefix: /api/federation/
+            policies:
+              jwtAuth:
+                mode: strict
+                preserveToken: true
+                providers:
+                  - issuer: http://localhost:8081/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - host: control-plane:8080
+
+          - name: reef-a2a-mesh
+            matches:
+              - path:
+                  pathPrefix: /a2a
+            policies:
+              a2a: {}
+              jwtAuth:
+                mode: strict
+                preserveToken: true
+                providers:
+                  - issuer: http://localhost:8081/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - host: control-plane:8080
+
+          - name: reef-llm-gemini
+            matches:
+              - path:
+                  pathPrefix: /v1
+            policies:
+              jwtAuth:
+                mode: strict
+                providers:
+                  - issuer: http://localhost:8081/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - ai:
+                  name: gemini
+                  provider:
+                    gemini: {}
+                  policies:
+                    backendAuth:
+                      key:
+                        file: /secrets/gemini/api-key
+
+          - name: reef-unified-mcp
+            matches:
+              - path:
+                  pathPrefix: /mcp
+              - path:
+                  pathPrefix: /.well-known/oauth-protected-resource
+              - path:
+                  pathPrefix: /.well-known/oauth-authorization-server
+            policies:
+              cors:
+                allowOrigins:
+                  - "*"
+                allowHeaders:
+                  - authorization
+                  - content-type
+                  - mcp-protocol-version
+                  - mcp-session-id
+                  - traceparent
+                allowMethods:
+                  - GET
+                  - POST
+                  - DELETE
+                  - OPTIONS
+              mcpAuthentication:
+                mode: strict
+                provider:
+                  keycloak: {}
+                issuer: http://localhost:8081/realms/glassreef
+                audiences:
+                  - glassreef-web
+                jwks:
+                  url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+                resourceMetadata:
+                  resource: http://localhost:8082/mcp
+                  scopes_supported:
+                    - openid
+                    - profile
+                    - email
+              mcpAuthorization:
+                rules:
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["kanban", "ops", "skills"]'
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))'
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && has(jwt.realm_access) && ("reef-admin" in jwt.realm_access.roles || "admin" in jwt.realm_access.roles || "uma_authorization" in jwt.realm_access.roles)'
+            backends:
+              - mcp:
+                  statefulMode: stateless
+                  prefixMode: always
+                  targets:
+                    - name: kanban
+                      mcp:
+                        host: http://control-plane:8080/kanban/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: ops
+                      mcp:
+                        host: http://control-plane:8080/ops/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: skills
+                      mcp:
+                        host: http://control-plane:8080/skills/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: cron
+                      mcp:
+                        host: http://control-plane:8080/cron/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: profiles
+                      mcp:
+                        host: http://control-plane:8080/profiles/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token

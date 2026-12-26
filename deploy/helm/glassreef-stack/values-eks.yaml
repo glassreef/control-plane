@@ -1,0 +1,44 @@
+# AWS EKS Enterprise Profile (RDS Aurora Postgres + AWS S3 Object Lock + External IdP / Okta / Entra)
+global:
+  imagePullPolicy: Always
+  publicScheme: https
+  publicHost: reef.example.com
+
+secrets:
+  existingSecret: reef-prod-secrets # Populate via ExternalSecrets / AWS Secrets Manager
+
+postgres:
+  enabled: false
+  externalUrl: "postgresql://reef:REPLACE@reef-aurora.cluster-xxxx.us-east-1.rds.amazonaws.com:5432/reef?sslmode=require"
+
+keycloak:
+  enabled: false # Swap to Okta / Entra ID, or set enabled: true to self-host Keycloak on EKS
+
+controlPlane:
+  replicas: 2
+  image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/reef/control-plane:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://api.reef.example.com
+  oidcIssuer: https://company.okta.com/oauth2/default
+  evidenceBackend: s3
+  s3Endpoint: "" # Empty = native AWS S3
+  s3Bucket: company-reef-evidence-worm
+  s3Region: us-east-1
+  otelOtlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+agentgateway:
+  image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/reef/agentgateway:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://gw.reef.example.com
+
+reefWeb:
+  image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/glassreef/web:v0.1.0
+  serviceType: ClusterIP
+  publicUrl: https://reef.example.com
+  relayLoopbackHost: ""
+
+rustfs:
+  enabled: false
+
+observability:
+  enabled: false

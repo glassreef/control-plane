@@ -1,0 +1,61 @@
+{{- if .Values.reefWeb.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: glassreef-web
+  labels:
+    app: glassreef-web
+spec:
+  type: {{ .Values.reefWeb.serviceType }}
+  selector:
+    app: glassreef-web
+  ports:
+    - name: http
+      port: {{ .Values.reefWeb.port }}
+      targetPort: 4173
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: glassreef-web
+spec:
+  replicas: {{ .Values.reefWeb.replicas }}
+  selector:
+    matchLabels:
+      app: glassreef-web
+  template:
+    metadata:
+      labels:
+        app: glassreef-web
+    spec:
+      containers:
+        - name: glassreef-web
+          image: {{ .Values.reefWeb.image }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: 4173
+          env:
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "4173"
+            - name: GLASSREEF_APP
+              value: reef
+            - name: GLASSREEF_DIST_DIR
+              value: /app/dist-reef
+            - name: GLASSREEF_DEFAULT_API_URL
+              value: {{ include "glassreef-stack.controlPlanePublicUrl" . | quote }}
+            - name: GLASSREEF_RELAY_INTERNAL_TARGET_URL
+              value: http://control-plane:{{ .Values.controlPlane.port }}
+            {{- if .Values.ingress.hosts.controlPlane }}
+            - name: GLASSREEF_RELAY_PUBLIC_HOST
+              value: {{ .Values.ingress.hosts.controlPlane | quote }}
+            {{- end }}
+            - name: GLASSREEF_CONNECT_URL
+              value: http://control-plane:8080
+            - name: GLASSREEF_CONNECT_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_MCP_TOKEN
+{{- end }}

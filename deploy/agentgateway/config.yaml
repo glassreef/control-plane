@@ -1,0 +1,187 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# GlassReef AgentGateway — Unified MCP Multiplexer + Federated A2A Mesh + LLM + OIDC RS256 Edge
+# Replace YOUR_CONTROL_PLANE_HOST, YOUR_KEYCLOAK_HOST, and YOUR_GATEWAY_HOST with your deployed hostnames.
+config:
+  adminAddr: 127.0.0.1:15000
+  statsAddr: 127.0.0.1:15020
+  readinessAddr: 127.0.0.1:15021
+
+binds:
+  - port: 8080
+    listeners:
+      - routes:
+          - name: reef-status
+            matches:
+              - path:
+                  exact: /api/status
+            backends:
+              - host: YOUR_CONTROL_PLANE_HOST:443
+                policies:
+                  backendTLS: {}
+
+          - name: reef-agent-card
+            matches:
+              - path:
+                  exact: /.well-known/agent.json
+            backends:
+              - host: YOUR_CONTROL_PLANE_HOST:443
+                policies:
+                  backendTLS: {}
+
+          - name: glassreef-webhooks
+            matches:
+              - path:
+                  pathPrefix: /api/webhooks/
+            backends:
+              - host: YOUR_CONTROL_PLANE_HOST:443
+                policies:
+                  backendTLS: {}
+
+          - name: reef-federation
+            matches:
+              - path:
+                  pathPrefix: /api/federation/
+            policies:
+              jwtAuth:
+                mode: strict
+                preserveToken: true
+                providers:
+                  - issuer: https://YOUR_KEYCLOAK_HOST/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: https://YOUR_KEYCLOAK_HOST/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - host: YOUR_CONTROL_PLANE_HOST:443
+                policies:
+                  backendTLS: {}
+
+          - name: reef-a2a-mesh
+            matches:
+              - path:
+                  pathPrefix: /a2a
+            policies:
+              a2a: {}
+              jwtAuth:
+                mode: strict
+                preserveToken: true
+                providers:
+                  - issuer: https://YOUR_KEYCLOAK_HOST/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: https://YOUR_KEYCLOAK_HOST/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - host: YOUR_CONTROL_PLANE_HOST:443
+                policies:
+                  backendTLS: {}
+
+          - name: reef-llm-gemini
+            matches:
+              - path:
+                  pathPrefix: /v1
+            policies:
+              jwtAuth:
+                mode: strict
+                providers:
+                  - issuer: https://YOUR_KEYCLOAK_HOST/realms/glassreef
+                    audiences:
+                      - glassreef-web
+                    jwks:
+                      url: https://YOUR_KEYCLOAK_HOST/realms/glassreef/protocol/openid-connect/certs
+            backends:
+              - ai:
+                  name: gemini
+                  provider:
+                    gemini: {}
+                  policies:
+                    backendAuth:
+                      key:
+                        file: /secrets/gemini/api-key
+
+          - name: reef-unified-mcp
+            matches:
+              - path:
+                  pathPrefix: /mcp
+              - path:
+                  pathPrefix: /.well-known/oauth-protected-resource
+              - path:
+                  pathPrefix: /.well-known/oauth-authorization-server
+            policies:
+              cors:
+                allowOrigins:
+                  - "*"
+                allowHeaders:
+                  - authorization
+                  - content-type
+                  - mcp-protocol-version
+                  - mcp-session-id
+                  - traceparent
+                allowMethods:
+                  - GET
+                  - POST
+                  - DELETE
+                  - OPTIONS
+              mcpAuthentication:
+                mode: strict
+                provider:
+                  keycloak: {}
+                issuer: https://YOUR_KEYCLOAK_HOST/realms/glassreef
+                audiences:
+                  - glassreef-web
+                jwks:
+                  url: https://YOUR_KEYCLOAK_HOST/realms/glassreef/protocol/openid-connect/certs
+                resourceMetadata:
+                  resource: https://YOUR_GATEWAY_HOST/mcp
+                  scopes_supported:
+                    - openid
+                    - profile
+                    - email
+              mcpAuthorization:
+                rules:
+                  # 1. Core operational targets require an authenticated JWT with a bound tenant_id
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["kanban", "ops", "skills"]'
+                  # 2. Read-only listing on cron & profiles allowed for any authenticated tenant user
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))'
+                  # 3. Admin / mutation tools on cron & profiles require an authorized operator/admin realm role
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && has(jwt.realm_access) && ("reef-admin" in jwt.realm_access.roles || "admin" in jwt.realm_access.roles || "uma_authorization" in jwt.realm_access.roles)'
+            backends:
+              - mcp:
+                  statefulMode: stateless
+                  prefixMode: always
+                  targets:
+                    - name: kanban
+                      mcp:
+                        host: https://YOUR_CONTROL_PLANE_HOST/kanban/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: ops
+                      mcp:
+                        host: https://YOUR_CONTROL_PLANE_HOST/ops/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: skills
+                      mcp:
+                        host: https://YOUR_CONTROL_PLANE_HOST/skills/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: cron
+                      mcp:
+                        host: https://YOUR_CONTROL_PLANE_HOST/cron/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token
+                    - name: profiles
+                      mcp:
+                        host: https://YOUR_CONTROL_PLANE_HOST/profiles/mcp
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/mcp/token

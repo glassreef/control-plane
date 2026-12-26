@@ -1,0 +1,44 @@
+# Azure AKS Enterprise Profile (Azure Postgres Flexible Server + Entra ID + S3/Blob + OTLP)
+global:
+  imagePullPolicy: Always
+  publicScheme: https
+  publicHost: reef.contoso.com
+
+secrets:
+  existingSecret: reef-aks-secrets # Populate via Azure Key Vault CSI Driver
+
+postgres:
+  enabled: false
+  externalUrl: "postgresql://reef:REPLACE@reef-pg.postgres.database.azure.com:5432/reef?sslmode=require"
+
+keycloak:
+  enabled: false
+
+controlPlane:
+  replicas: 2
+  image: reefacr.azurecr.io/reef/control-plane:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://api.reef.contoso.com
+  oidcIssuer: https://login.microsoftonline.com/<entra-tenant-id>/v2.0
+  oidcAudience: api://reef-studio
+  evidenceBackend: s3
+  s3Endpoint: ""
+  s3Bucket: contoso-reef-evidence
+  otelOtlpEndpoint: http://otel-collector.monitoring.svc.cluster.local:4318
+
+agentgateway:
+  image: reefacr.azurecr.io/reef/agentgateway:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://gw.reef.contoso.com
+
+reefWeb:
+  image: glassreefacr.azurecr.io/glassreef/web:v0.1.0
+  serviceType: ClusterIP
+  publicUrl: https://reef.contoso.com
+  relayLoopbackHost: ""
+
+rustfs:
+  enabled: false
+
+observability:
+  enabled: false

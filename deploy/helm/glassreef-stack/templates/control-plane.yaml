@@ -1,0 +1,148 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  labels:
+    app: control-plane
+spec:
+  type: {{ .Values.controlPlane.serviceType }}
+  selector:
+    app: control-plane
+  ports:
+    - name: http
+      port: {{ .Values.controlPlane.port }}
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+spec:
+  replicas: {{ .Values.controlPlane.replicas }}
+  selector:
+    matchLabels:
+      app: control-plane
+  template:
+    metadata:
+      labels:
+        app: control-plane
+    spec:
+      containers:
+        - name: control-plane
+          image: {{ .Values.controlPlane.image }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: DATABASE_URL
+            - name: GOOGLE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GOOGLE_API_KEY
+            - name: GLASSREEF_FAST_MODEL
+              value: {{ .Values.controlPlane.fastModel | quote }}
+            - name: GLASSREEF_PRO_MODEL
+              value: {{ .Values.controlPlane.proModel | quote }}
+            - name: GLASSREEF_EMBED_MODEL
+              value: {{ .Values.controlPlane.embedModel | quote }}
+            - name: GLASSREEF_PUBLIC_BASE_URL
+              value: {{ include "glassreef-stack.controlPlanePublicUrl" . | quote }}
+            - name: GLASSREEF_WEB_PUBLIC_URL
+              value: {{ include "glassreef-stack.reefWebPublicUrl" . | quote }}
+            - name: GLASSREEF_GATEWAY_PUBLIC_URL
+              value: {{ include "glassreef-stack.gatewayPublicUrl" . | quote }}
+            - name: GLASSREEF_OIDC_ISSUER
+              value: {{ include "glassreef-stack.oidcIssuer" . | quote }}
+            - name: GLASSREEF_OIDC_INTERNAL_ISSUER
+              value: {{ include "glassreef-stack.oidcInternalIssuer" . | quote }}
+            - name: GLASSREEF_OIDC_JWKS_URL
+              value: {{ include "glassreef-stack.oidcJwksUrl" . | quote }}
+            - name: GLASSREEF_OIDC_CLIENT_ID
+              value: {{ .Values.controlPlane.oidcClientId | quote }}
+            - name: GLASSREEF_OIDC_AUDIENCE
+              value: {{ .Values.controlPlane.oidcAudience | quote }}
+            {{- if .Values.controlPlane.federatedIssuersJson }}
+            - name: GLASSREEF_OIDC_FEDERATED_ISSUERS
+              value: {{ .Values.controlPlane.federatedIssuersJson | quote }}
+            {{- end }}
+            - name: GLASSREEF_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_MCP_TOKEN
+            - name: GLASSREEF_CONNECT_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_MCP_TOKEN
+            - name: GLASSREEF_SCHEDULER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_SCHEDULER_TOKEN
+            - name: GLASSREEF_DISPATCH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_DISPATCH_SECRET
+            - name: WS_TICKET_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: WS_TICKET_SECRET
+            - name: GLASSREEF_VAULT_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_VAULT_MASTER_KEY
+            - name: GLASSREEF_EVIDENCE_BACKEND
+              value: {{ .Values.controlPlane.evidenceBackend | quote }}
+            - name: GLASSREEF_EVIDENCE_DIR
+              value: /var/lib/reef/evidence
+            - name: GLASSREEF_S3_ENDPOINT
+              value: {{ .Values.controlPlane.s3Endpoint | quote }}
+            - name: GLASSREEF_S3_BUCKET
+              value: {{ .Values.controlPlane.s3Bucket | quote }}
+            - name: GLASSREEF_S3_REGION
+              value: {{ .Values.controlPlane.s3Region | quote }}
+            - name: GLASSREEF_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_S3_ACCESS_KEY
+            - name: GLASSREEF_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_S3_SECRET_KEY
+            {{- if .Values.controlPlane.gcsBucket }}
+            - name: GCS_BUCKET
+              value: {{ .Values.controlPlane.gcsBucket | quote }}
+            {{- end }}
+            - name: GLASSREEF_SANDBOX_BACKEND
+              value: {{ .Values.controlPlane.sandboxBackend | quote }}
+            - name: GLASSREEF_MAX_CONCURRENT_DISPATCHES
+              value: {{ .Values.controlPlane.maxConcurrentDispatches | quote }}
+            - name: ENABLE_GCP_CLOUD_TRACE
+              value: {{ .Values.controlPlane.enableGcpCloudTrace | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.controlPlane.otelOtlpEndpoint | quote }}
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15

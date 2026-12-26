@@ -1,0 +1,79 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: glassreef-stack
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "128k"
+    nginx.ingress.kubernetes.io/proxy-buffers-number: "4"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  rules:
+    {{- if and .Values.reefWeb.enabled .Values.ingress.hosts.reefWeb }}
+    - host: {{ .Values.ingress.hosts.reefWeb }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: glassreef-web
+                port:
+                  number: {{ .Values.reefWeb.port }}
+    {{- end }}
+    {{- if .Values.ingress.hosts.controlPlane }}
+    - host: {{ .Values.ingress.hosts.controlPlane }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: control-plane
+                port:
+                  number: {{ .Values.controlPlane.port }}
+    {{- end }}
+    {{- if and .Values.keycloak.enabled .Values.ingress.hosts.keycloak }}
+    - host: {{ .Values.ingress.hosts.keycloak }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: {{ .Values.keycloak.port }}
+    {{- end }}
+    {{- if and .Values.agentgateway.enabled .Values.ingress.hosts.agentgateway }}
+    - host: {{ .Values.ingress.hosts.agentgateway }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: agentgateway
+                port:
+                  number: {{ .Values.agentgateway.port }}
+    {{- end }}
+    {{- if and .Values.observability.enabled .Values.ingress.hosts.jaeger }}
+    - host: {{ .Values.ingress.hosts.jaeger }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: jaeger
+                port:
+                  number: 16686
+    {{- end }}
+{{- end }}

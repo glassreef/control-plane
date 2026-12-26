@@ -1,0 +1,33 @@
+{{- if .Values.routineTicker.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: reef-routine-ticker
+spec:
+  schedule: {{ .Values.routineTicker.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: ticker
+              image: {{ .Values.routineTicker.image }}
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              env:
+                - name: GLASSREEF_SCHEDULER_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "glassreef-stack.secretName" . }}
+                      key: GLASSREEF_SCHEDULER_TOKEN
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  curl -fsS -X POST \
+                    -H "X-GlassReef-Scheduler-Token: ${GLASSREEF_SCHEDULER_TOKEN}" \
+                    http://control-plane:8080/internal/cron/tick
+{{- end }}

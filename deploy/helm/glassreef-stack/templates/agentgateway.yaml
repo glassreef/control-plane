@@ -1,0 +1,196 @@
+{{- if .Values.agentgateway.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentgateway-config
+data:
+  config.yaml: |
+    config:
+      adminAddr: 127.0.0.1:15000
+      statsAddr: 127.0.0.1:15020
+      readinessAddr: 127.0.0.1:15021
+    binds:
+      - port: 8080
+        listeners:
+          - routes:
+              - name: reef-status
+                matches:
+                  - path:
+                      exact: /api/status
+                backends:
+                  - host: control-plane:8080
+              - name: reef-agent-card
+                matches:
+                  - path:
+                      exact: /.well-known/agent.json
+                backends:
+                  - host: control-plane:8080
+              - name: glassreef-webhooks
+                matches:
+                  - path:
+                      pathPrefix: /api/webhooks/
+                backends:
+                  - host: control-plane:8080
+              - name: reef-a2a-mesh
+                matches:
+                  - path:
+                      pathPrefix: /a2a
+                policies:
+                  a2a: {}
+                  jwtAuth:
+                    mode: strict
+                    preserveToken: true
+                    providers:
+                      - issuer: {{ include "glassreef-stack.oidcIssuer" . }}
+                        audiences:
+                          - {{ .Values.controlPlane.oidcAudience }}
+                        jwks:
+                          url: {{ include "glassreef-stack.oidcJwksUrl" . }}
+                backends:
+                  - host: control-plane:8080
+              - name: reef-llm-gemini
+                matches:
+                  - path:
+                      pathPrefix: /v1
+                policies:
+                  jwtAuth:
+                    mode: strict
+                    providers:
+                      - issuer: {{ include "glassreef-stack.oidcIssuer" . }}
+                        audiences:
+                          - {{ .Values.controlPlane.oidcAudience }}
+                        jwks:
+                          url: {{ include "glassreef-stack.oidcJwksUrl" . }}
+                backends:
+                  - ai:
+                      name: gemini
+                      provider:
+                        gemini: {}
+                      policies:
+                        backendAuth:
+                          key:
+                            file: /secrets/gemini/api-key
+              - name: reef-unified-mcp
+                matches:
+                  - path:
+                      pathPrefix: /mcp
+                  - path:
+                      pathPrefix: /.well-known/oauth-protected-resource
+                  - path:
+                      pathPrefix: /.well-known/oauth-authorization-server
+                policies:
+                  cors:
+                    allowOrigins: ["*"]
+                    allowHeaders: ["authorization", "content-type", "mcp-protocol-version", "mcp-session-id", "traceparent"]
+                    allowMethods: ["GET", "POST", "DELETE", "OPTIONS"]
+                  mcpAuthentication:
+                    mode: strict
+                    provider:
+                      keycloak: {}
+                    issuer: {{ include "glassreef-stack.oidcIssuer" . }}
+                    audiences:
+                      - {{ .Values.controlPlane.oidcAudience }}
+                    jwks:
+                      url: {{ include "glassreef-stack.oidcJwksUrl" . }}
+                    resourceMetadata:
+                      resource: {{ include "glassreef-stack.gatewayPublicUrl" . }}/mcp
+                      scopes_supported: ["openid", "profile", "email"]
+                  mcpAuthorization:
+                    rules:
+                      - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["kanban", "ops", "skills"]'
+                      - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))'
+                      - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && has(jwt.realm_access) && ("reef-admin" in jwt.realm_access.roles || "admin" in jwt.realm_access.roles || "uma_authorization" in jwt.realm_access.roles)'
+                backends:
+                  - mcp:
+                      statefulMode: stateless
+                      prefixMode: always
+                      targets:
+                        - name: kanban
+                          mcp:
+                            host: http://control-plane:8080/kanban/mcp
+                          policies:
+                            backendAuth:
+                              key:
+                                file: /secrets/mcp/token
+                        - name: ops
+                          mcp:
+                            host: http://control-plane:8080/ops/mcp
+                          policies:
+                            backendAuth:
+                              key:
+                                file: /secrets/mcp/token
+                        - name: skills
+                          mcp:
+                            host: http://control-plane:8080/skills/mcp
+                          policies:
+                            backendAuth:
+                              key:
+                                file: /secrets/mcp/token
+                        - name: cron
+                          mcp:
+                            host: http://control-plane:8080/cron/mcp
+                          policies:
+                            backendAuth:
+                              key:
+                                file: /secrets/mcp/token
+                        - name: profiles
+                          mcp:
+                            host: http://control-plane:8080/profiles/mcp
+                          policies:
+                            backendAuth:
+                              key:
+                                file: /secrets/mcp/token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway
+  labels:
+    app: agentgateway
+spec:
+  type: {{ .Values.agentgateway.serviceType }}
+  selector:
+    app: agentgateway
+  ports:
+    - name: http
+      port: {{ .Values.agentgateway.port }}
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentgateway
+spec:
+  replicas: {{ .Values.agentgateway.replicas }}
+  selector:
+    matchLabels:
+      app: agentgateway
+  template:
+    metadata:
+      labels:
+        app: agentgateway
+    spec:
+      containers:
+        - name: agentgateway
+          image: {{ .Values.agentgateway.image }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /config/config.yaml
+              subPath: config.yaml
+            - name: secrets
+              mountPath: /secrets/mcp/token
+              subPath: GLASSREEF_MCP_TOKEN
+            - name: secrets
+              mountPath: /secrets/gemini/api-key
+              subPath: GOOGLE_API_KEY
+      volumes:
+        - name: config
+          configMap:
+            name: agentgateway-config
+        - name: secrets
+          secret:
+            secretName: {{ include "glassreef-stack.secretName" . }}
+{{- end }}

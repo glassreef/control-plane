@@ -1,0 +1,106 @@
+"""Deterministic Kanban Transition Guards for GlassReef Software Factory.
+
+Enforces hard code-level transition invariants inside `PATCH /api/plugins/kanban/tasks/{id}`
+and `reef_kanban.move_card` (replacing prompt-only guidance):
+- `backlog -> in_progress`: requires non-empty card title & body (acceptance criteria).
+- `in_progress -> review`: requires a recorded evidence manifest (`evidence_uri` or `evidence_summary`)
+  and zero `--frozen` path violations.
+- `review -> done`: requires evidence + an independent `factory-qa` `PASS` verdict (distinct from builder).
+- `backlog -> done` (skipping review): blocked unless `force_override` is explicitly granted by an admin.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class GateResult:
+    allowed: bool
+    violations: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "violations": list(self.violations),
+        }
+
+
+def validate_frozen_paths(frozen_paths: list[str], touched_paths: list[str]) -> list[str]:
+    """Mirror software-factory `factory.frozen` checks: refuse mutations to frozen files/subtrees."""
+    violations: list[str] = []
+    for touched in touched_paths:
+        norm_t = touched.lstrip("./")
+        for fpath in frozen_paths:
+            norm_f = fpath.lstrip("./")
+            if norm_f.endswith("/") and norm_t.startswith(norm_f):
+                violations.append(f"Frozen subtree modified: `{norm_t}` matches `{norm_f}`")
+            elif norm_t == norm_f:
+                violations.append(f"Frozen file modified: `{norm_t}`")
+    return violations
+
+
+def evaluate_transition(
+    task: dict[str, Any],
+    to_status: str,
+    *,
+    force_override: bool = False,
+    gate_policy: dict[str, Any] | None = None,
+) -> GateResult:
+    from_status = str(task.get("status", "backlog"))
+    if force_override or to_status == from_status:
+        return GateResult(allowed=True)
+
+    # Moving backwards (e.g. review -> in_progress on QA FAIL, or anything -> backlog) is always allowed
+    order = {"backlog": 0, "in_progress": 1, "review": 2, "done": 3}
+    if order.get(to_status, 0) < order.get(from_status, 0):
+        return GateResult(allowed=True)
+
+    policy = gate_policy or {}
+    mode = str(policy.get("mode", "strict_software_factory"))
+    require_body_for_start = bool(policy.get("require_body_for_start", mode == "strict_software_factory"))
+    require_evidence_for_review = bool(policy.get("require_evidence_for_review", mode == "strict_software_factory"))
+    require_review_before_done = bool(policy.get("require_review_before_done", mode == "strict_software_factory"))
+    require_qa_pass_for_done = bool(policy.get("require_qa_pass_for_done", mode == "strict_software_factory"))
+
+    violations: list[str] = []
+
+    if to_status == "in_progress":
+        if not str(task.get("title", "")).strip():
+            violations.append("Card must have a non-empty title before starting work.")
+        if require_body_for_start and not str(task.get("body", "")).strip():
+            violations.append("Card must include scope/acceptance criteria (`body`) before moving to `in_progress`.")
+
+    elif to_status == "review":
+        evidence = task.get("evidence") or {}
+        if require_evidence_for_review and not evidence.get("summary") and not task.get("evidence_uri"):
+            violations.append(
+                "Missing build evidence: call `submit_evidence` with test counts/logs before moving to `review`."
+            )
+        frozen_hits = validate_frozen_paths(
+            list(task.get("frozen_paths") or []),
+            list(evidence.get("touched_paths") or []),
+        )
+        violations.extend(frozen_hits)
+
+    elif to_status == "done":
+        if require_review_before_done and from_status != "review":
+            violations.append(
+                f"Cannot skip review (`{from_status} -> done` blocked). Move to `review` first."
+            )
+        evidence = task.get("evidence") or {}
+        if require_evidence_for_review and not evidence.get("summary") and not task.get("evidence_uri"):
+            violations.append("Missing build evidence manifest required for promotion to `done`.")
+        if require_qa_pass_for_done:
+            qa = task.get("qa_verdict") or {}
+            if str(qa.get("verdict", "")).upper() != "PASS":
+                violations.append(
+                    "Missing independent `factory-qa` PASS verdict: call `submit_qa_verdict(verdict='PASS')` before moving to `done`."
+                )
+            if qa.get("reviewer") and evidence.get("builder") and qa["reviewer"] == evidence["builder"]:
+                violations.append(
+                    f"Role separation violation: builder `{evidence['builder']}` cannot self-approve QA verdict."
+                )
+
+    return GateResult(allowed=len(violations) == 0, violations=tuple(violations))

@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+deploy/compose/secrets/
+deploy/compose/data/
+mock_state.json
+/tmp/
+.DS_Store

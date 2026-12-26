@@ -1,0 +1,220 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-reef}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reef-local-dev-pass}
+      POSTGRES_DB: ${POSTGRES_DB:-reef}
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-reef} -d ${POSTGRES_DB:-reef}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  keycloak:
+    build:
+      context: ../keycloak
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER:-reef}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-reef-local-dev-pass}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-reef-local-admin}
+      KC_HOSTNAME: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8081
+      KC_HOSTNAME_STRICT: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  vault-key-init:
+    image: python:3.12-slim
+    restart: "no"
+    volumes:
+      - reef_secrets:/var/lib/reef/secrets
+    command:
+      - python3
+      - -c
+      - |
+        import base64, os, pathlib
+        d = pathlib.Path("/var/lib/reef/secrets")
+        p = d / "vault-master-key"
+        d.mkdir(parents=True, exist_ok=True)
+        if not p.exists() or p.stat().st_size == 0:
+            p.write_text(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"), encoding="utf-8")
+        os.chown(d, 1000, 1000)
+        os.chown(p, 1000, 1000)
+        os.chmod(p, 0o600)
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vault-key-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/${POSTGRES_DB:-reef}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GLASSREEF_FAST_MODEL: ${GLASSREEF_FAST_MODEL:-gemini-2.5-flash}
+      GLASSREEF_PRO_MODEL: ${GLASSREEF_PRO_MODEL:-gemini-2.5-pro}
+      GLASSREEF_EMBED_MODEL: ${GLASSREEF_EMBED_MODEL:-gemini-embedding-001}
+      GLASSREEF_PUBLIC_BASE_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8080
+      GLASSREEF_WEB_PUBLIC_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:4173
+      GLASSREEF_GATEWAY_PUBLIC_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8082
+      GLASSREEF_OIDC_ISSUER: ${GLASSREEF_OIDC_ISSUER-${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8081/realms/glassreef}
+      GLASSREEF_OIDC_INTERNAL_ISSUER: ${GLASSREEF_OIDC_INTERNAL_ISSUER-http://keycloak:8080/realms/glassreef}
+      GLASSREEF_OIDC_JWKS_URL: ${GLASSREEF_OIDC_JWKS_URL-http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs}
+      GLASSREEF_OIDC_CLIENT_ID: ${GLASSREEF_OIDC_CLIENT_ID:-glassreef-web}
+      GLASSREEF_OIDC_AUDIENCE: ${GLASSREEF_OIDC_AUDIENCE:-glassreef-web}
+      GLASSREEF_MCP_TOKEN: ${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}
+      GLASSREEF_CONNECT_API_TOKEN: ${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}
+      GLASSREEF_SCHEDULER_TOKEN: ${GLASSREEF_SCHEDULER_TOKEN:-reef-local-scheduler-token}
+      GLASSREEF_DISPATCH_SECRET: ${GLASSREEF_DISPATCH_SECRET:-reef-local-dispatch-secret}
+      WS_TICKET_SECRET: ${WS_TICKET_SECRET:-reef-local-ws-secret}
+      GLASSREEF_VAULT_MASTER_KEY: ${GLASSREEF_VAULT_MASTER_KEY:-}
+      GLASSREEF_VAULT_MASTER_KEY_FILE: /var/lib/reef/secrets/vault-master-key
+      GLASSREEF_EVIDENCE_BACKEND: ${GLASSREEF_EVIDENCE_BACKEND:-s3}
+      GLASSREEF_EVIDENCE_DIR: /var/lib/reef/evidence
+      GLASSREEF_S3_ENDPOINT: ${GLASSREEF_S3_ENDPOINT:-http://rustfs:9000}
+      GLASSREEF_S3_BUCKET: ${GLASSREEF_S3_BUCKET:-reef-evidence}
+      GLASSREEF_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-reef-s3-admin}
+      GLASSREEF_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-reef-local-s3-pass}
+      GLASSREEF_S3_REGION: ${GLASSREEF_S3_REGION:-us-east-1}
+      GLASSREEF_SANDBOX_BACKEND: ${GLASSREEF_SANDBOX_BACKEND:-local}
+      GLASSREEF_MAX_CONCURRENT_DISPATCHES: ${GLASSREEF_MAX_CONCURRENT_DISPATCHES:-5}
+      ENABLE_GCP_CLOUD_TRACE: "false"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8080:8080"
+    volumes:
+      - reef_evidence:/var/lib/reef/evidence
+      - reef_secrets:/var/lib/reef/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health').read()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  agentgateway:
+    build:
+      context: ../agentgateway
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+        restart: true
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8082:8080"
+    volumes:
+      - ./agentgateway.local.yaml:/config/config.yaml:ro
+      - ./secrets/mcp-token:/secrets/mcp/token:ro
+      - ./secrets/gemini-api-key:/secrets/gemini/api-key:ro
+
+  glassreef-web:
+    build:
+      context: ${GLASSREEF_PLATFORM_DIR:-../../../platform}
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+        restart: true
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4173"
+      GLASSREEF_APP: reef
+      GLASSREEF_DIST_DIR: /app/dist-reef
+      GLASSREEF_DEFAULT_API_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8080
+      GLASSREEF_RELAY_PUBLIC_HOST: ${GLASSREEF_HOST:-localhost}
+      GLASSREEF_RELAY_INTERNAL_TARGET_URL: http://control-plane:8080
+      GLASSREEF_CONNECT_URL: http://control-plane:8080
+      GLASSREEF_CONNECT_API_TOKEN: ${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4173:4173"
+
+  glassreef-ticker:
+    image: alpine:3.21
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+        restart: true
+    environment:
+      GLASSREEF_SCHEDULER_TOKEN: ${GLASSREEF_SCHEDULER_TOKEN:-reef-local-scheduler-token}
+      GLASSREEF_TICKER_INTERVAL_SECONDS: ${GLASSREEF_TICKER_INTERVAL_SECONDS:-300}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        apk add --no-cache curl >/dev/null 2>&1
+        while true; do
+          curl -fsS -X POST \
+            -H "X-GlassReef-Scheduler-Token: $${GLASSREEF_SCHEDULER_TOKEN}" \
+            http://control-plane:8080/internal/cron/tick || true
+          echo ""
+          sleep "$${GLASSREEF_TICKER_INTERVAL_SECONDS}"
+        done
+
+  rustfs:
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-reef-s3-admin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-reef-local-s3-pass}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:9000:9000"
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:9001:9001"
+    volumes:
+      - s3_data:/data
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:16686:16686"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    restart: unless-stopped
+    depends_on:
+      - jaeger
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4317:4317"
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4318:4318"
+
+volumes:
+  pg_data:
+  reef_evidence:
+  reef_secrets:
+  s3_data:

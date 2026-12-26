@@ -1,0 +1,46 @@
+name: Control Plane CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12 via uv
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-install-project
+
+      - name: Check Python syntax and unused imports with pyflakes
+        run: |
+          uv run --no-sync python -c '
+          import glob, subprocess, sys
+          files = sorted(glob.glob("*.py")) + sorted(glob.glob("routers/*.py")) + sorted(glob.glob("tests/*.py"))
+          proc = subprocess.run([sys.executable, "-m", "pyflakes", *files], capture_output=True, text=True)
+          out = (proc.stdout or "") + (proc.stderr or "")
+          if out.strip():
+              print(out, end="", file=sys.stderr)
+          if proc.returncode != 0 or out.strip():
+              sys.exit(proc.returncode or 1)
+          '
+
+      - name: Run pytest suite
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync pytest -v

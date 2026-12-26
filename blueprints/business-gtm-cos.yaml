@@ -1,0 +1,137 @@
+apiVersion: glassreef.dev/v1
+kind: GlassReefBlueprint
+id: business-gtm-cos
+name: Business & GTM Chief of Staff
+tagline: Chat-first executive command center for pipeline, account research, and GTM ops.
+default_workspace_mode: cos
+gate_policy:
+  mode: standard_cos
+  require_body_for_start: false
+  require_evidence_for_review: false
+  require_review_before_done: false
+  require_qa_pass_for_done: false
+profiles:
+- name: reef
+  display_name: Chief of Staff
+  model: fast
+  description: GTM Chief of Staff — synthesizes pipeline priorities, delegates research, and prepares
+    exec briefs.
+  soul: '# Chief of Staff (Business & GTM)
+
+    You are an executive Chief of Staff. Keep communications crisp, delegate account intelligence to Research
+    Agent and outbound/deal follow-ups to Sales Agent, and always ask for human approval before sending
+    external emails.'
+- name: sales-agent
+  display_name: Sales & Pipeline
+  model: fast
+  description: Tracks deal stages, drafts proposals, and flags stalled opportunities.
+  soul: '# Sales & Pipeline Agent
+
+    Qualify deals, draft follow-up notes, and keep the GTM pipeline board accurate.'
+- name: research-agent
+  display_name: Market Research
+  model: fast
+  description: Builds account dossiers, competitive briefs, and buyer persona insights.
+  soul: '# Market Research Agent
+
+    Compile concise account briefs with verified sources, key stakeholders, and timing triggers.'
+- name: product-liaison
+  display_name: Product Liaison
+  model: fast
+  description: Translates customer requests into structured product feedback and A2A handoffs.
+  soul: '# Product Liaison
+
+    Cluster customer pain points and hand off structured feature requests to Engineering via A2A.'
+boards:
+- slug: gtm-pipeline
+  name: GTM & Deal Pipeline
+  description: Active deals, discovery briefs, proposals, and customer follow-ups.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks:
+  - id: GTM-101
+    title: Prepare Q1 Enterprise Design Partner Brief
+    body: Compile target account list, value prop summary, and mutual action plan template.
+    status: todo
+    assignee: research-agent
+    priority: high
+  - id: GTM-102
+    title: Draft outbound follow-up sequence for inbound demos
+    body: Create 3-step tailored follow-up drafts requiring human review before send.
+    status: todo
+    assignee: sales-agent
+    priority: medium
+- slug: account-research
+  name: Account Research & Briefs
+  description: Deep-dive account dossiers and competitive teardowns.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks: []
+skills:
+- name: account-brief-intake
+  category: gtm
+  description: Produce a 1-page account dossier (ICP fit, stakeholders, triggers, next action).
+  content: '# Account Brief Intake
+
+    1. Identify company, ICP fit, and buying trigger.
+
+    2. List decision makers.
+
+    3. Propose next touchpoint.
+
+    '
+- name: deal-qualification
+  category: sales
+  description: Score opportunities on pain, champion, budget, timeline, and blockers.
+  content: '# Deal Qualification
+
+    Evaluate MEDDPICC criteria and surface missing info before moving to proposal review.
+
+    '
+- name: weekly-pipeline-review
+  category: ops
+  description: Summarize pipeline movement, stalled deals, and top 3 executive actions.
+  content: '# Weekly Pipeline Review
+
+    Highlight deals idle > 7 days, wins/losses, and actions needing founder attention.
+
+    '
+cron_jobs:
+- id: cron-morning-brief
+  name: Morning Executive Pipeline Briefing
+  schedule: 0 8 * * 1-5
+  profile: reef
+  prompt: Summarize today's top GTM priorities, stalled deals, and pending approvals.
+  paused: false
+- id: cron-weekly-gtm-retro
+  name: Weekly GTM Retro & Skill Review
+  schedule: 0 16 * * 5
+  profile: reef
+  prompt: Review GTM pipeline outcomes and propose updates to sales/research skills.
+  paused: false
+rooms:
+- room_id: war-room
+  name: GTM War Room
+  participants:
+  - reef
+  - sales-agent
+  - research-agent
+  - product-liaison
+- room_id: daily-retro
+  name: Weekly GTM Retro
+  participants:
+  - reef
+  - sales-agent
+  - research-agent

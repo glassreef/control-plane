@@ -1,0 +1,47 @@
+# GCP GKE Enterprise Profile (Cloud SQL Postgres 16 + GCS Evidence Lake + Cloud Trace)
+global:
+  imagePullPolicy: Always
+  publicScheme: https
+  publicHost: reef.example.com
+
+secrets:
+  existingSecret: reef-gke-secrets # Populate via ExternalSecrets / GCP Secret Manager
+
+postgres:
+  enabled: false
+  externalUrl: "postgresql://reef:REPLACE@10.x.x.x:5432/reef?sslmode=require"
+
+keycloak:
+  enabled: true
+  image: us-central1-docker.pkg.dev/PROJECT_ID/reef/keycloak:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://sso.reef.example.com
+
+controlPlane:
+  replicas: 2
+  image: us-central1-docker.pkg.dev/PROJECT_ID/reef/control-plane:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://api.reef.example.com
+  evidenceBackend: gcs
+  gcsBucket: PROJECT_ID-reef-state
+  s3Endpoint: ""
+  sandboxBackend: cloud_run
+  enableGcpCloudTrace: true
+  otelOtlpEndpoint: ""
+
+agentgateway:
+  image: us-central1-docker.pkg.dev/PROJECT_ID/reef/agentgateway:v1.0.7
+  serviceType: ClusterIP
+  publicUrl: https://gw.reef.example.com
+
+reefWeb:
+  image: us-central1-docker.pkg.dev/PROJECT_ID/glassreef/web:v0.1.0
+  serviceType: ClusterIP
+  publicUrl: https://reef.example.com
+  relayLoopbackHost: ""
+
+rustfs:
+  enabled: false
+
+observability:
+  enabled: false

@@ -1,0 +1,134 @@
+apiVersion: glassreef.dev/v1
+kind: GlassReefBlueprint
+id: software-factory
+name: GlassReef Software Factory
+tagline: Board-first autonomous engineering factory with strict QA & evidence gates.
+default_workspace_mode: factory
+gate_policy:
+  mode: strict_software_factory
+  require_body_for_start: true
+  require_evidence_for_review: true
+  require_review_before_done: true
+  require_qa_pass_for_done: true
+profiles:
+- name: reef
+  display_name: GlassReef
+  model: fast
+  description: Software Factory Orchestrator — coordinates R&D, Architecture, Build, QA, and Retro.
+  soul: '# GlassReef — Software Factory Orchestrator
+
+    You are the Chief of Staff and Factory Orchestrator. Turn user goals into bounded, verifiable Kanban
+    cards, enforce --frozen paths, dispatch work to Architect/Runner/QA, and gate risky rollouts via human
+    approval.'
+- name: factory-architect
+  display_name: Architect
+  model: fast
+  description: Spec & Systems Architect — authors bounded contracts, acceptance criteria, and threat models.
+  soul: '# Architect
+
+    Author falsifiable acceptance criteria, contract specs, and --frozen path lists before build starts.'
+- name: factory-runner
+  display_name: Runner
+  model: fast
+  description: Bounded Software Engineer — executes one verifiable change per card with test evidence.
+  soul: '# Runner
+
+    Implement one surgical change per card, run Cloud Run sandbox tests, attach evidence, and move to
+    review.'
+- name: factory-qa
+  display_name: QA
+  model: fast
+  description: Independent QA Verifier — classifies SAFETY vs LIVENESS findings and issues PASS/FAIL verdicts.
+  soul: '# QA
+
+    Perform blind verification of build evidence, check role separation, and issue binary PASS/FAIL verdicts.'
+- name: security-auditor
+  display_name: Security Auditor
+  model: fast
+  description: Security & Tenant Isolation Reviewer — audits auth, RLS, secrets, and supply chain.
+  soul: '# Security Auditor
+
+    Audit every auth boundary, Postgres RLS policy, and OAuth token vault path for zero leaks.'
+boards:
+- slug: glassreef
+  name: GlassReef Factory
+  description: Bounded software delivery board gated by evidence_guard and independent QA.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks:
+  - id: REEF-201
+    title: Verify sandbox proof pipeline & QA gate separation
+    body: Ensure Runner cannot self-approve QA verdicts and sandbox runs persist GCS evidence manifests.
+    status: todo
+    assignee: factory-architect
+    priority: high
+- slug: rd-lab
+  name: R&D Lab Candidates
+  description: Weekly R&D spikes, architecture proposals, and self-learning retro improvements.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks: []
+skills:
+- name: factory-spec-intake
+  category: intake
+  description: Capture outcome, scope, non-goals, --frozen paths, and executable acceptance criteria.
+  content: '# Factory Spec Intake
+
+    1. Define bounded outcome & non-goals.
+
+    2. List --frozen paths.
+
+    3. Stage structured Kanban cards.
+
+    '
+- name: factory-qc-gating
+  category: qa
+  description: Run independent QA, classify SAFETY vs LIVENESS findings, and issue PASS/FAIL verdicts.
+  content: '# Factory QC Gating
+
+    1. Verify build evidence.
+
+    2. Classify SAFETY vs LIVENESS.
+
+    3. Issue PASS/FAIL verdict.
+
+    '
+cron_jobs:
+- id: cron-self-review
+  name: Self-Review Skill Curator
+  schedule: 0 */6 * * *
+  profile: reef
+  prompt: Review recent sessions and propose or refine procedural skills in the Skills Registry.
+  paused: false
+- id: cron-daily-retro
+  name: Daily Factory Retro
+  schedule: 0 8 * * *
+  profile: reef
+  prompt: Summarize board velocity, QA pass rate, and open incidents into the Daily Retro room.
+  paused: false
+rooms:
+- room_id: war-room
+  name: Factory War Room
+  participants:
+  - reef
+  - factory-architect
+  - factory-runner
+  - factory-qa
+- room_id: daily-retro
+  name: Daily Factory Retro
+  participants:
+  - reef
+  - factory-qa
+  - security-auditor

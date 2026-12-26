@@ -1,0 +1,115 @@
+apiVersion: glassreef.dev/v1
+kind: GlassReefBlueprint
+id: product-design-cos
+name: Product & Design Studio
+tagline: Chat-first product discovery, PRD specs, design critiques, and UX acceptance.
+default_workspace_mode: cos
+gate_policy:
+  mode: standard_cos
+  require_body_for_start: true
+  require_evidence_for_review: false
+  require_review_before_done: true
+  require_qa_pass_for_done: false
+profiles:
+- name: reef
+  display_name: Product Chief of Staff
+  model: fast
+  description: Leads roadmap prioritization, user discovery synthesis, and engineering handoffs.
+  soul: '# Product Chief of Staff
+
+    Coordinate discovery, PRDs, and design critiques. Keep specs crisp, user-centered, and ready for Engineering
+    A2A handoff.'
+- name: design-agent
+  display_name: Design Lead
+  model: fast
+  description: UX systems designer focused on minimalism, accessibility, and interaction clarity.
+  soul: '# Design Lead
+
+    Produce crisp UX flows, interaction specs, and visual hierarchy critiques.'
+- name: requirements-agent
+  display_name: Requirements & PRD
+  model: fast
+  description: Turns fuzzy ideas into sharp user stories, edge cases, and acceptance criteria.
+  soul: '# Requirements Agent
+
+    Write concise PRDs with explicit non-goals, edge cases, and measurable success metrics.'
+- name: qa-agent
+  display_name: UX Acceptance QA
+  model: fast
+  description: Validates shipped experiences against design intent and user journeys.
+  soul: '# UX Acceptance QA
+
+    Verify interaction polish, empty states, error handling, and mobile responsiveness.'
+boards:
+- slug: product-roadmap
+  name: Product & Design Roadmap
+  description: From discovery and PRD spec to design review and shipped verification.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks:
+  - id: PRD-101
+    title: Onboarding Flow Simplification Spec
+    body: Define 3-step self-serve workspace onboarding with Blueprint Picker and zero jargon.
+    status: todo
+    assignee: requirements-agent
+    priority: high
+- slug: user-research
+  name: User Research & Synthesis
+  description: Interview notes, usability findings, and opportunity sizing.
+  columns:
+  - triage
+  - todo
+  - ready
+  - running
+  - review
+  - blocked
+  - done
+  starter_tasks: []
+skills:
+- name: prd-spec-intake
+  category: product
+  description: Turn a product idea into a 1-page PRD with user story, non-goals, and acceptance tests.
+  content: '# PRD Spec Intake
+
+    1. Problem statement & target persona.
+
+    2. Core user journey.
+
+    3. Non-goals & edge cases.
+
+    '
+- name: design-critique-rubric
+  category: design
+  description: Audit screens for visual hierarchy, cognitive load, accessibility, and responsive layout.
+  content: '# Design Critique Rubric
+
+    Check contrast, spacing rhythm, mobile breakpoints, and error/empty states.
+
+    '
+cron_jobs:
+- id: cron-product-digest
+  name: Weekly Product & Research Digest
+  schedule: 0 9 * * 1
+  profile: reef
+  prompt: Synthesize roadmap progress, open specs in review, and top user research takeaways.
+  paused: false
+rooms:
+- room_id: war-room
+  name: Design Critique Room
+  participants:
+  - reef
+  - design-agent
+  - requirements-agent
+  - qa-agent
+- room_id: daily-retro
+  name: Weekly Product Retro
+  participants:
+  - reef
+  - design-agent
+  - qa-agent

@@ -1,0 +1,541 @@
+"""Custom Keycloak / Multi-Issuer OIDC JWKS authentication & tenant context extraction.
+
+- Strictly keeps `GET /api/status` and `GET /api/health` anonymous (Hermes wire contract).
+- When `GLASSREEF_OIDC_ISSUER` (primary) and/or `GLASSREEF_OIDC_FEDERATED_ISSUERS` (JSON array) are set,
+  enforces Bearer JWT verification against the matching trusted issuer's JWKS endpoint
+  (Keycloak, Microsoft Entra ID, Okta, Google, or custom OIDC/SPIFFE) on all `/api/*` REST routes
+  and `/api/ws` ticket minting.
+- Extracts `sub`, `email`, `tenant_id`, `roles`, and RFC 8693 `act.sub` (acting agent workload)
+  so every Postgres transaction runs under `SET LOCAL app.current_tenant_id = <tenant_id>`.
+- When no issuer is configured (spike open mode), resolves `tenant_id` from
+  `X-GlassReef-Tenant-Id` header or `GLASSREEF_DEFAULT_TENANT_ID`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass
+from typing import Any
+import urllib.parse
+
+import httpx
+import jwt
+from fastapi import HTTPException, Request
+
+from db import DEFAULT_TENANT_ID
+from vault import get_vault_master_key
+
+
+@dataclass(frozen=True)
+class TrustedOidcIssuer:
+    issuer: str
+    jwks_uri: str
+    audience: str = ""
+    provider_type: str = "custom"  # keycloak | entra | okta | google | custom
+    label: str = ""
+    tenant_id_override: str | None = None
+    tenant_claim: str | None = None
+    sponsor_claim: str | None = None
+    role_claim: str | None = None
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    user_id: str
+    tenant_id: str
+    roles: tuple[str, ...]
+    authenticated: bool
+    subject: str | None = None
+    email: str | None = None
+    issuer: str | None = None
+    provider_type: str = "keycloak"
+    acting_agent: str | None = None
+
+
+_jwks_client_cache: dict[str, jwt.PyJWKClient] = {}
+
+
+def _infer_provider_type(issuer: str) -> str:
+    low = issuer.lower()
+    if "login.microsoftonline.com" in low or "sts.windows.net" in low:
+        return "entra"
+    if ".okta.com" in low or ".oktapreview.com" in low:
+        return "okta"
+    if "accounts.google.com" in low:
+        return "google"
+    if "/realms/" in low:
+        return "keycloak"
+    return "custom"
+
+
+def _default_jwks_uri(issuer: str, provider_type: str | None = None) -> str:
+    iss = issuer.rstrip("/")
+    ptype = provider_type or _infer_provider_type(iss)
+    if ptype == "keycloak":
+        return f"{iss}/protocol/openid-connect/certs"
+    if ptype == "entra":
+        return f"{iss}/discovery/v2.0/keys"
+    if ptype == "okta":
+        return f"{iss}/v1/keys"
+    return f"{iss}/.well-known/jwks.json"
+
+
+def oidc_issuer() -> str:
+    return os.getenv("GLASSREEF_OIDC_ISSUER", "").strip().rstrip("/")
+
+
+def oidc_audience() -> str:
+    return os.getenv("GLASSREEF_OIDC_AUDIENCE", "").strip()
+
+
+def oidc_client_id() -> str:
+    return os.getenv("GLASSREEF_OIDC_CLIENT_ID", "").strip() or oidc_audience() or "glassreef-web"
+
+
+def get_trusted_issuers() -> list[TrustedOidcIssuer]:
+    """Return the primary OIDC issuer plus any federated BYO IdPs from `GLASSREEF_OIDC_FEDERATED_ISSUERS`."""
+    issuers: list[TrustedOidcIssuer] = []
+    primary = oidc_issuer()
+    if primary:
+        ptype = _infer_provider_type(primary)
+        explicit_jwks = os.getenv("GLASSREEF_OIDC_JWKS_URL", "").strip()
+        issuers.append(
+            TrustedOidcIssuer(
+                issuer=primary,
+                jwks_uri=explicit_jwks or _default_jwks_uri(primary, ptype),
+                audience=oidc_audience(),
+                provider_type=ptype,
+                label="Primary SSO (Keycloak)" if ptype == "keycloak" else f"Primary SSO ({ptype.title()})",
+            )
+        )
+
+    raw_fed = os.getenv("GLASSREEF_OIDC_FEDERATED_ISSUERS", "").strip()
+    if raw_fed:
+        try:
+            parsed = json.loads(raw_fed)
+        except Exception:
+            parsed = []
+        if isinstance(parsed, list):
+            for item in parsed:
+                if not isinstance(item, dict):
+                    continue
+                iss = str(item.get("issuer") or "").strip().rstrip("/")
+                if not iss:
+                    continue
+                ptype = str(item.get("provider_type") or _infer_provider_type(iss)).strip().lower()
+                jwks_uri = str(item.get("jwks_uri") or "").strip() or _default_jwks_uri(iss, ptype)
+                issuers.append(
+                    TrustedOidcIssuer(
+                        issuer=iss,
+                        jwks_uri=jwks_uri,
+                        audience=str(item.get("audience") or "").strip(),
+                        provider_type=ptype,
+                        label=str(item.get("label") or f"Federated {ptype.title()}"),
+                        tenant_id_override=(str(item["tenant_id_override"]).strip() if item.get("tenant_id_override") else None),
+                        tenant_claim=(str(item["tenant_claim"]).strip() if item.get("tenant_claim") else None),
+                        sponsor_claim=(str(item["sponsor_claim"]).strip() if item.get("sponsor_claim") else None),
+                        role_claim=(str(item["role_claim"]).strip() if item.get("role_claim") else None),
+                    )
+                )
+    return issuers
+
+
+def is_oidc_enabled() -> bool:
+    return bool(get_trusted_issuers())
+
+
+def list_identity_providers_public() -> dict[str, Any]:
+    """Non-secret metadata for configured trusted OIDC issuers & supported federation patterns."""
+    issuers = get_trusted_issuers()
+    return {
+        "oidc_enabled": bool(issuers),
+        "trusted_issuers": [
+            {
+                "issuer": item.issuer,
+                "provider_type": item.provider_type,
+                "label": item.label or item.provider_type.title(),
+                "audience": item.audience or None,
+                "jwks_uri": item.jwks_uri,
+                "tenant_claim": item.tenant_claim or ("tid" if item.provider_type == "entra" else "tenant_id/org_id"),
+                "role_claim": item.role_claim or ("groups" if item.provider_type == "okta" else "roles/realm_access.roles"),
+                "supports_rfc8693_act": True,
+            }
+            for item in issuers
+        ],
+        "federation_modes": [
+            {
+                "id": "direct_byo_oidc",
+                "name": "Direct BYO OIDC (Zero Keycloak)",
+                "providers": ["Microsoft Entra ID", "Okta", "Google Workspace", "Custom OIDC"],
+                "description": "Register customer issuer & JWKS in GLASSREEF_OIDC_FEDERATED_ISSUERS; tokens verify directly at the edge.",
+            },
+            {
+                "id": "brokered_keycloak_idp",
+                "name": "Brokered Multi-IdP Federation",
+                "providers": ["Keycloak 26 Broker", "Entra SAML/OIDC", "Okta OIDC"],
+                "description": "Federate multiple enterprise IdPs behind one realm with normalized tenant_id & role claims.",
+            },
+            {
+                "id": "rfc8693_sub_act",
+                "name": "RFC 8693 Workload Delegation (sub + act)",
+                "providers": ["Entra Agent ID", "SPIFFE/SPIRE", "GlassReef Fleet Clients"],
+                "description": "Binds accountable human sponsor (sub) distinctly from acting agent workload (act.sub / azp).",
+            },
+        ],
+        "enterprise_adapter_targets": [
+            {"id": "entra", "name": "Microsoft Entra ID + Agent ID", "status": "multi_issuer_ready"},
+            {"id": "okta", "name": "Okta Workforce & Workload Identity", "status": "multi_issuer_ready"},
+            {"id": "google", "name": "Google Workspace / IAM Workload Identity", "status": "multi_issuer_ready"},
+            {"id": "spiffe", "name": "SPIFFE / SPIRE Workload Identities", "status": "spec_supported"},
+        ],
+    }
+
+
+def oidc_internal_issuer() -> str:
+    """Internal issuer base URL for server-to-IdP calls (e.g. `http://keycloak:8080/realms/glassreef` in Docker)."""
+    return (os.getenv("GLASSREEF_OIDC_INTERNAL_ISSUER") or oidc_issuer()).strip().rstrip("/")
+
+
+def oidc_token_endpoint() -> str:
+    return f"{oidc_internal_issuer()}/protocol/openid-connect/token"
+
+
+def oidc_authorize_endpoint() -> str:
+    return f"{oidc_issuer()}/protocol/openid-connect/auth"
+
+
+def _format_bearer_payload(tok_data: dict[str, Any]) -> dict[str, Any]:
+    access_token = str(tok_data.get("access_token") or "")
+    if not access_token:
+        raise HTTPException(status_code=502, detail="Keycloak did not return an access_token")
+    expires_in = int(tok_data.get("expires_in") or 900)
+    claims = verify_oidc_token(access_token)
+    return {
+        "ok": True,
+        "access_token": access_token,
+        "refresh_token": tok_data.get("refresh_token"),
+        "token_type": tok_data.get("token_type") or "Bearer",
+        "expires_in": expires_in,
+        "expires_at": int(time.time()) + expires_in,
+        "provider": claims.provider_type,
+        "user_id": claims.user_id,
+        "email": claims.email,
+        "tenant_id": claims.tenant_id,
+    }
+
+
+async def _post_oidc_token(form_data: dict[str, str]) -> dict[str, Any]:
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=400, detail="OIDC is not enabled on this server")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            oidc_token_endpoint(),
+            data=form_data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    if resp.status_code != 200:
+        try:
+            err = resp.json()
+            msg = err.get("error_description") or err.get("error") or resp.text
+        except Exception:
+            msg = resp.text
+        raise HTTPException(status_code=401 if resp.status_code in (400, 401) else 502, detail=str(msg))
+    return _format_bearer_payload(resp.json())
+
+
+async def exchange_keycloak_password(username: str, password: str) -> dict[str, Any]:
+    return await _post_oidc_token({
+        "client_id": oidc_client_id(),
+        "grant_type": "password",
+        "username": username,
+        "password": password,
+        "scope": "openid profile email",
+    })
+
+
+async def exchange_keycloak_code(code: str, code_verifier: str, redirect_uri: str) -> dict[str, Any]:
+    return await _post_oidc_token({
+        "client_id": oidc_client_id(),
+        "grant_type": "authorization_code",
+        "code": code,
+        "code_verifier": code_verifier,
+        "redirect_uri": redirect_uri,
+    })
+
+
+async def refresh_keycloak_token(refresh_token: str) -> dict[str, Any]:
+    return await _post_oidc_token({
+        "client_id": oidc_client_id(),
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+    })
+
+
+def build_keycloak_authorize_url(
+    *,
+    redirect_uri: str,
+    state: str,
+    code_challenge: str,
+    code_challenge_method: str = "S256",
+) -> str:
+    params = urllib.parse.urlencode({
+        "client_id": oidc_client_id(),
+        "response_type": "code",
+        "scope": "openid profile email",
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": code_challenge_method,
+    })
+    return f"{oidc_authorize_endpoint()}?{params}"
+
+
+def _get_jwks_client(issuer: str, jwks_uri: str | None = None) -> jwt.PyJWKClient:
+    jwks_url = (jwks_uri or "").strip() or os.getenv("GLASSREEF_OIDC_JWKS_URL", "").strip() or _default_jwks_uri(issuer)
+    client = _jwks_client_cache.get(jwks_url)
+    if client is None:
+        client = jwt.PyJWKClient(jwks_url, cache_keys=True)
+        _jwks_client_cache[jwks_url] = client
+    return client
+
+
+def verify_oidc_token(
+    token: str,
+    *,
+    issuer: str | None = None,
+    audience: str | None = None,
+    public_key: Any = None,
+    algorithms: list[str] | None = None,
+) -> AuthContext:
+    algs = algorithms or ["RS256", "ES256"]
+    matched_cfg: TrustedOidcIssuer | None = None
+
+    if issuer is not None:
+        iss = issuer.rstrip("/")
+        aud = audience if audience is not None else oidc_audience()
+    else:
+        trusted = get_trusted_issuers()
+        try:
+            unverified = jwt.decode(token, options={"verify_signature": False})
+            token_iss = str(unverified.get("iss") or "").strip().rstrip("/")
+        except jwt.InvalidTokenError as exc:
+            raise HTTPException(status_code=401, detail=f"Invalid OIDC token: {exc}") from exc
+
+        if trusted:
+            matched_cfg = next((item for item in trusted if item.issuer == token_iss), None)
+            if matched_cfg is None:
+                raise HTTPException(status_code=401, detail=f"Untrusted OIDC issuer: {token_iss or 'missing'}")
+            iss = matched_cfg.issuer
+            aud = audience if audience is not None else matched_cfg.audience
+        else:
+            iss = token_iss
+            aud = audience if audience is not None else oidc_audience()
+
+    try:
+        if public_key is not None:
+            key = public_key
+        else:
+            jwks_uri = matched_cfg.jwks_uri if matched_cfg else None
+            signing_key = _get_jwks_client(iss, jwks_uri=jwks_uri).get_signing_key_from_jwt(token)
+            key = signing_key.key
+
+        require_aud = os.getenv("GLASSREEF_OIDC_REQUIRE_AUDIENCE", "true").strip().lower() not in {"0", "false", "no"}
+        if require_aud and not aud and is_oidc_enabled():
+            raise HTTPException(
+                status_code=401,
+                detail="OIDC audience is not configured for this issuer; refusing unverified audience (H5).",
+            )
+        decode_kwargs: dict[str, Any] = {
+            "algorithms": algs,
+            "options": {"verify_aud": bool(aud)},
+        }
+        if iss:
+            decode_kwargs["issuer"] = iss
+        if aud:
+            decode_kwargs["audience"] = aud
+
+        claims = jwt.decode(token, key, **decode_kwargs)
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=401, detail=f"Invalid OIDC token: {exc}") from exc
+
+    sub = str(claims.get("sub") or claims.get("oid") or "anonymous")
+    sponsor_claim = matched_cfg.sponsor_claim if matched_cfg else None
+    email = (
+        claims.get(sponsor_claim)
+        if sponsor_claim and claims.get(sponsor_claim)
+        else (claims.get("email") or claims.get("preferred_username") or claims.get("upn"))
+    )
+    email_str = str(email) if email else None
+
+    if matched_cfg and matched_cfg.tenant_id_override:
+        tenant = matched_cfg.tenant_id_override
+    elif matched_cfg and matched_cfg.tenant_claim and claims.get(matched_cfg.tenant_claim):
+        tenant = str(claims[matched_cfg.tenant_claim])
+    else:
+        raw_tenant = (
+            claims.get("tenant_id")
+            or claims.get("org_id")
+            or claims.get("organization")
+            or claims.get("tid")
+        )
+        if raw_tenant:
+            tenant = str(raw_tenant).strip()
+        elif os.getenv("GLASSREEF_REQUIRE_TENANT_CLAIM", "").strip().lower() in {"1", "true", "yes"}:
+            raise HTTPException(
+                status_code=403,
+                detail="OIDC token is missing a required tenant claim (tenant_id / org_id / tid).",
+            )
+        else:
+            tenant = DEFAULT_TENANT_ID
+
+    realm_roles = (claims.get("realm_access") or {}).get("roles") or []
+    direct_roles = claims.get("roles") or []
+    group_roles = claims.get("groups") or []
+    custom_roles = claims.get(matched_cfg.role_claim) if (matched_cfg and matched_cfg.role_claim) else []
+    if isinstance(custom_roles, str):
+        custom_roles = [custom_roles]
+    if isinstance(group_roles, str):
+        group_roles = [group_roles]
+    roles = tuple(sorted({str(r) for r in (*realm_roles, *direct_roles, *(group_roles or []), *(custom_roles or []))}))
+
+    act_claim = claims.get("act")
+    acting_agent: str | None = None
+    if isinstance(act_claim, dict) and act_claim.get("sub"):
+        acting_agent = str(act_claim["sub"])
+    elif claims.get("appid"):
+        acting_agent = str(claims["appid"])
+
+    provider_type = matched_cfg.provider_type if matched_cfg else _infer_provider_type(iss)
+    return AuthContext(
+        user_id=sub,
+        tenant_id=tenant,
+        roles=roles,
+        authenticated=True,
+        subject=sub,
+        email=email_str,
+        issuer=iss or None,
+        provider_type=provider_type,
+        acting_agent=acting_agent,
+    )
+
+
+def resolve_request_auth(request: Request) -> AuthContext:
+    if not is_oidc_enabled():
+        tenant = (request.headers.get("x-glassreef-tenant-id") or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
+        return AuthContext(user_id="spike-user", tenant_id=tenant, roles=("admin",), authenticated=False)
+
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+        return verify_oidc_token(token)
+
+    cookie_token = (request.cookies.get("reef_session") or "").strip()
+    if cookie_token:
+        return verify_oidc_token(cookie_token)
+
+    raise HTTPException(status_code=401, detail="Missing Bearer token")
+
+
+def mint_profile_identity_jwt(
+    *,
+    tenant_id: str,
+    dept_id: str,
+    sponsor_sub: str,
+    profile_name: str,
+    blueprint_id: str = "software-factory",
+    ttl_seconds: int = 300,
+) -> dict[str, Any]:
+    """Mint a short-lived RFC 8693 Profile Identity JWT carrying `sub` (human sponsor) + `act` (agent)."""
+    import secrets
+    import time
+
+    secret = os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip() or get_vault_master_key()
+    if not secret:
+        if is_oidc_enabled():
+            raise RuntimeError(
+                "GLASSREEF_PROFILE_JWT_SECRET or GLASSREEF_VAULT_MASTER_KEY is required when OIDC authentication is enabled"
+            )
+        secret = "reef-dev-profile-jwt-secret"
+    now = int(time.time())
+    claims = {
+        "iss": "reef-control-plane",
+        "aud": "reef-gateway",
+        "sub": sponsor_sub or "user:operator",
+        "act": {
+            "sub": f"profile:{profile_name}",
+            "dept": dept_id,
+            "bp": blueprint_id,
+            "fleet_client": f"reef-fleet-{dept_id}",
+        },
+        "tid": tenant_id,
+        "jti": f"pjwt_{secrets.token_hex(8)}",
+        "iat": now,
+        "exp": now + max(60, min(ttl_seconds, 600)),
+    }
+    token = jwt.encode(claims, secret, algorithm="HS256")
+    return {"token": token, "claims": claims}
+
+
+def _mcp_token_signing_secret() -> str:
+    secret = (
+        os.getenv("GLASSREEF_MCP_SIGNING_SECRET", "").strip()
+        or os.getenv("GLASSREEF_MCP_TOKEN", "").strip()
+        or os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip()
+        or get_vault_master_key()
+    )
+    if not secret:
+        if is_oidc_enabled():
+            raise RuntimeError("GLASSREEF_MCP_TOKEN or GLASSREEF_VAULT_MASTER_KEY is required to sign per-tenant MCP tokens")
+        secret = "reef-dev-mcp-signing-secret"
+    return secret
+
+
+def mint_mcp_tenant_token(
+    *,
+    tenant_id: str,
+    actor: str = "mcp-agent",
+    ttl_seconds: int = 3600,
+) -> str:
+    """Mint an HS256-signed per-tenant MCP Bearer token binding `tenant_id` (H3)."""
+    import time
+
+    clean_tenant = (tenant_id or "").strip()
+    if not clean_tenant:
+        raise ValueError("tenant_id is required to mint an MCP tenant token")
+    now = int(time.time())
+    claims = {
+        "iss": "reef-control-plane",
+        "aud": "reef-mcp",
+        "sub": (actor or "mcp-agent").strip(),
+        "tenant_id": clean_tenant,
+        "iat": now,
+        "exp": now + max(60, int(ttl_seconds)),
+    }
+    return str(jwt.encode(claims, _mcp_token_signing_secret(), algorithm="HS256"))
+
+
+def verify_mcp_tenant_token(token: str) -> dict[str, Any] | None:
+    """Verify an HS256 per-tenant MCP Bearer token and return its claims, or None."""
+    tok = (token or "").strip()
+    if not tok or tok.count(".") != 2:
+        return None
+    try:
+        claims = jwt.decode(
+            tok,
+            _mcp_token_signing_secret(),
+            algorithms=["HS256"],
+            audience="reef-mcp",
+            issuer="reef-control-plane",
+        )
+    except (jwt.InvalidTokenError, RuntimeError):
+        return None
+    tid = str(claims.get("tenant_id") or "").strip()
+    if not tid:
+        return None
+    return {
+        "tenant_id": tid,
+        "actor": str(claims.get("sub") or "mcp-agent"),
+        "exp": claims.get("exp"),
+    }

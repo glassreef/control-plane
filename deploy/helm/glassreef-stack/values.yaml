@@ -1,0 +1,117 @@
+# Default values for glassreef-stack (cloud-portable baseline)
+# Override with values-orbstack.yaml, values-eks.yaml, values-aks.yaml, or values-gke.yaml.
+
+global:
+  imagePullPolicy: IfNotPresent
+  publicScheme: http
+  publicHost: localhost
+  # Optional imagePullSecrets for private enterprise registries
+  imagePullSecrets: []
+
+# Secret values (in production, pass via --set or ExternalSecrets / existingSecret)
+secrets:
+  existingSecret: ""
+  googleApiKey: ""
+  postgresPassword: "reef-k8s-dev-pass"
+  keycloakAdminPassword: "reef-k8s-admin"
+  mcpToken: "reef-k8s-mcp-token"
+  schedulerToken: "reef-k8s-scheduler-token"
+  dispatchSecret: "reef-k8s-dispatch-secret"
+  wsTicketSecret: "reef-k8s-ws-secret"
+  vaultMasterKey: ""
+  s3AccessKey: "reef-s3-admin"
+  s3SecretKey: "reef-k8s-s3-pass"
+
+# 1. PostgreSQL 16 + pgvector (set enabled: false when using external RDS / Azure Postgres / Cloud SQL)
+postgres:
+  enabled: true
+  image: pgvector/pgvector:pg16
+  user: reef
+  database: reef
+  storageSize: 10Gi
+  externalUrl: ""
+
+# 2. Keycloak 26 OIDC IdP (set enabled: false when using Entra ID / Okta / external Keycloak)
+keycloak:
+  enabled: true
+  image: reef/keycloak:local
+  adminUser: admin
+  serviceType: LoadBalancer
+  port: 8081
+  publicUrl: "" # defaults to <scheme>://<host>:<port>
+
+# 3. GlassReef Control Plane API
+controlPlane:
+  replicas: 1
+  image: reef/control-plane:local
+  serviceType: LoadBalancer
+  port: 8080
+  publicUrl: "" # defaults to <scheme>://<host>:<port>
+  fastModel: gemini-2.5-flash
+  proModel: gemini-2.5-pro
+  embedModel: gemini-embedding-001
+  oidcIssuer: ""          # defaults to keycloak publicUrl + /realms/glassreef
+  oidcInternalIssuer: ""  # defaults to http://keycloak:8080/realms/glassreef
+  oidcJwksUrl: ""         # defaults to http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+  oidcClientId: glassreef-web
+  oidcAudience: glassreef-web
+  federatedIssuersJson: ""
+  evidenceBackend: s3     # s3 | gcs | local
+  s3Endpoint: "http://rustfs:9000"
+  s3Bucket: "reef-evidence"
+  s3Region: "us-east-1"
+  gcsBucket: ""
+  sandboxBackend: local   # local | cloud_run
+  maxConcurrentDispatches: 5
+  otelOtlpEndpoint: "http://otel-collector:4318"
+  enableGcpCloudTrace: false
+
+# 4. AgentGateway Unified Edge (/mcp, /a2a, /v1)
+agentgateway:
+  enabled: true
+  replicas: 1
+  image: reef/agentgateway:local
+  serviceType: LoadBalancer
+  port: 8082
+  publicUrl: "" # defaults to <scheme>://<host>:<port>
+
+# 5. GlassReef Web UI
+reefWeb:
+  enabled: true
+  replicas: 1
+  image: glassreef/web:local
+  serviceType: LoadBalancer
+  port: 4173
+  publicUrl: "" # defaults to <scheme>://<host>:<port>
+
+# 6. Native K8s CronJob for Scheduled Routines & Stale-Lease Reaping
+routineTicker:
+  enabled: true
+  schedule: "*/5 * * * *"
+  image: curlimages/curl:8.11.1
+
+# 8. In-cluster S3-Compatible Evidence Lake (RustFS — disable when using AWS S3 / GCS / R2)
+rustfs:
+  enabled: true
+  image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+  storageSize: 10Gi
+  serviceType: LoadBalancer
+
+# 9. In-cluster OpenTelemetry Collector + Jaeger (disable when exporting to Datadog / Cloud Trace / Tempo)
+observability:
+  enabled: true
+  otelCollectorImage: otel/opentelemetry-collector-contrib:0.114.0
+  jaegerImage: jaegertracing/all-in-one:1.62.0
+  jaegerServiceType: LoadBalancer
+
+# 10. Optional Kubernetes Ingress (enables trusted HTTPS on OrbStack *.k8s.orb.local or cloud ALB/GCE/NGINX)
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    reefWeb: ""
+    controlPlane: ""
+    keycloak: ""
+    agentgateway: ""
+    jaeger: ""
