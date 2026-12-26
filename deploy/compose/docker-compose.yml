@@ -18,6 +18,7 @@ services:
       retries: 15
 
   keycloak:
+    image: ghcr.io/glassreef/keycloak:${GLASSREEF_IMAGE_TAG:-latest}
     build:
       context: ../keycloak
       dockerfile: Dockerfile
@@ -64,6 +65,7 @@ services:
         os.chmod(p, 0o600)
 
   control-plane:
+    image: ghcr.io/glassreef/control-plane:${GLASSREEF_IMAGE_TAG:-latest}
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -120,6 +122,7 @@ services:
       retries: 15
 
   agentgateway:
+    image: ghcr.io/glassreef/agentgateway:${GLASSREEF_IMAGE_TAG:-latest}
     build:
       context: ../agentgateway
       dockerfile: Dockerfile
@@ -136,6 +139,7 @@ services:
       - ./secrets/gemini-api-key:/secrets/gemini/api-key:ro
 
   glassreef-web:
+    image: ghcr.io/glassreef/web:${GLASSREEF_IMAGE_TAG:-latest}
     build:
       context: ${GLASSREEF_PLATFORM_DIR:-../../../platform}
       dockerfile: Dockerfile

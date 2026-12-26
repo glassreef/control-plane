@@ -34,7 +34,7 @@ postgres:
 # 2. Keycloak 26 OIDC IdP (set enabled: false when using Entra ID / Okta / external Keycloak)
 keycloak:
   enabled: true
-  image: reef/keycloak:local
+  image: ghcr.io/glassreef/keycloak:0.1.0
   adminUser: admin
   serviceType: LoadBalancer
   port: 8081
@@ -43,7 +43,7 @@ keycloak:
 # 3. GlassReef Control Plane API
 controlPlane:
   replicas: 1
-  image: reef/control-plane:local
+  image: ghcr.io/glassreef/control-plane:0.1.0
   serviceType: LoadBalancer
   port: 8080
   publicUrl: "" # defaults to <scheme>://<host>:<port>
@@ -70,7 +70,7 @@ controlPlane:
 agentgateway:
   enabled: true
   replicas: 1
-  image: reef/agentgateway:local
+  image: ghcr.io/glassreef/agentgateway:0.1.0
   serviceType: LoadBalancer
   port: 8082
   publicUrl: "" # defaults to <scheme>://<host>:<port>
@@ -79,7 +79,7 @@ agentgateway:
 reefWeb:
   enabled: true
   replicas: 1
-  image: glassreef/web:local
+  image: ghcr.io/glassreef/web:0.1.0
   serviceType: LoadBalancer
   port: 4173
   publicUrl: "" # defaults to <scheme>://<host>:<port>
