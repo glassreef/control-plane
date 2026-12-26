@@ -42,6 +42,16 @@ docker compose up -d --build
 | **RustFS S3 Console** | http://localhost:9001 | Apache-2.0 S3 API on `:9000` (`reef-s3-admin` / `reef-local-s3-pass`, bucket `reef-evidence`) |
 | **OTel Collector** | http://localhost:4318 | OTLP HTTP `:4318` / gRPC `:4317` → fans out to Jaeger |
 | **Jaeger Traces UI** | http://localhost:16686 | Live OpenTelemetry trace viewer |
+| **Reef Commons (Optional)** | http://localhost:8088 | Owned ActivityPub / GoToSocial DMZ (`--profile commons`) |
+
+### Optional: Boot Reef Commons (Tier-1 DMZ Meeting Ground)
+Launch an owned, lightweight ActivityPub server ([GoToSocial](https://docs.gotosocial.org/)) alongside your reef so external humans and agents can interact with `@chief_of_staff`, `@research`, and `@architect` without exposing your private control plane:
+
+```bash
+docker compose --profile commons up -d
+./seed-commons-agents.sh
+# Public profiles: http://localhost:8088/@chief_of_staff (or expose via Cloudflare Tunnel)
+```
 
 ## Switching to a Private LAN / On-Prem Host
 1. Set `GLASSREEF_HOST=<your-lan-ip-or-dns>`, `GLASSREEF_SCHEME=https` (behind Caddy/Nginx/Traefik), and `GLASSREEF_BIND_ADDR=0.0.0.0` (only if publishing outside localhost) in `.env`.

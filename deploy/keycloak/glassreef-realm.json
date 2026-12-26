@@ -85,6 +85,25 @@
       ],
       "defaultClientScopes": ["profile", "email", "basic", "roles"],
       "optionalClientScopes": ["offline_access"]
+    },
+    {
+      "clientId": "gotosocial",
+      "name": "GlassReef Commons (GoToSocial)",
+      "description": "OIDC client for the owned ActivityPub / GoToSocial DMZ Meeting Ground.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "reef-local-gotosocial-oidc-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8088/auth/callback",
+        "http://127.0.0.1:8088/auth/callback",
+        "https://commons.k8s.orb.local/auth/callback"
+      ],
+      "webOrigins": ["+"],
+      "defaultClientScopes": ["profile", "email", "basic", "roles"]
     }
   ]
 }

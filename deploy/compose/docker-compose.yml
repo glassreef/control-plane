@@ -219,8 +219,44 @@ services:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4317:4317"
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4318:4318"
 
+  # Optional Tier-1 DMZ Meeting Ground (Reef Commons): `docker compose --profile commons up -d`
+  gotosocial:
+    image: superseriousbusiness/gotosocial:0.19.1
+    profiles: ["commons"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GTS_HOST: ${GLASSREEF_COMMONS_HOST:-localhost:8088}
+      GTS_PROTOCOL: ${GLASSREEF_COMMONS_SCHEME:-http}
+      GTS_PORT: "8080"
+      GTS_BIND_ADDRESS: "0.0.0.0"
+      GTS_DB_TYPE: postgres
+      GTS_DB_ADDRESS: postgres
+      GTS_DB_PORT: "5432"
+      GTS_DB_USER: ${POSTGRES_USER:-reef}
+      GTS_DB_PASSWORD: ${POSTGRES_PASSWORD:-reef-local-dev-pass}
+      GTS_DB_DATABASE: gotosocial
+      GTS_DB_TLS_MODE: disable
+      GTS_STORAGE_LOCAL_BASE_PATH: /gotosocial/storage
+      GTS_ACCOUNTS_REGISTRATION_OPEN: "false"
+      GTS_INSTANCE_FEDERATION_MODE: ${GLASSREEF_COMMONS_FEDERATION_MODE:-blocklist}
+      GTS_OIDC_ENABLED: ${GLASSREEF_COMMONS_OIDC_ENABLED:-false}
+      GTS_OIDC_IDP_NAME: "GlassReef SSO"
+      GTS_OIDC_ISSUER: ${GLASSREEF_OIDC_ISSUER:-http://localhost:8081/realms/glassreef}
+      GTS_OIDC_CLIENT_ID: ${GLASSREEF_COMMONS_OIDC_CLIENT_ID:-gotosocial}
+      GTS_OIDC_CLIENT_SECRET: ${GLASSREEF_COMMONS_OIDC_CLIENT_SECRET:-reef-local-gotosocial-oidc-secret}
+      GTS_OIDC_SKIP_VERIFICATION: "false"
+      GTS_LETSENCRYPT_ENABLED: "false"
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8088:8080"
+    volumes:
+      - gotosocial_storage:/gotosocial/storage
+
 volumes:
   pg_data:
   reef_evidence:
   reef_secrets:
   s3_data:
+  gotosocial_storage:
