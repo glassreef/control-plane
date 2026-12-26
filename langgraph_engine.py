@@ -26,6 +26,8 @@ from google.genai import types as genai_types
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from llm_adapter import is_openai_compatible_enabled, stream_openai_compatible_chat
+
 from audit import record_audit_event
 from db import add_memory_entry, get_connector_token_decrypted, list_memories, search_memories
 from gates import evaluate_transition
@@ -1092,7 +1094,8 @@ async def run_fast_langgraph_chat(
     if not history_contents or history_contents[-1]["role"] != "user":
         history_contents.append({"role": "user", "parts": [{"text": user_text}]})
 
-    client = _get_genai_client()
+    use_openai_compat = is_openai_compatible_enabled()
+    client = None if use_openai_compat else _get_genai_client()
     chosen_model = resolve_profile_model(profile)
     eff_tenant_init = get_active_tenant_id()
     remote_tools = await discover_remote_mcp_tools(eff_tenant_init)
@@ -1101,6 +1104,28 @@ async def run_fast_langgraph_chat(
     profile_tools = build_tool_declarations_for_profile(profile, extra_declarations=remote_decls)
 
     async def llm_node(gstate: ChatGraphState) -> dict[str, Any]:
+        if use_openai_compat:
+            async def _on_delta(delta: str) -> None:
+                await emit_event("message.delta", {"delta": delta, "text": delta})
+
+            accumulated, fn_calls, model_parts = await stream_openai_compatible_chat(
+                model=gstate["model_name"],
+                system_prompt=gstate["system_prompt"],
+                contents=gstate["contents"],
+                profile_tools=profile_tools or None,
+                on_text_delta=_on_delta,
+                temperature=0.3,
+            )
+            new_contents = list(gstate["contents"])
+            if model_parts:
+                new_contents.append({"role": "model", "parts": model_parts})
+            return {
+                "contents": new_contents,
+                "pending_tool_calls": fn_calls,
+                "final_text": accumulated,
+            }
+
+        assert client is not None
         cfg = genai_types.GenerateContentConfig(
             system_instruction=gstate["system_prompt"],
             tools=profile_tools or None,
