@@ -47,8 +47,8 @@
         "http://127.0.0.1:4173/*",
         "http://127.0.0.1:8080/auth/oidc/callback",
         "https://reef.k8s.orb.local/*",
+        "https://reef-api.k8s.orb.local/auth/oidc/callback",
         "https://api.k8s.orb.local/auth/oidc/callback",
-        "glassreef://connect/*",
         "glassreef://connect/*"
       ],
       "webOrigins": ["+"],

@@ -40,9 +40,9 @@ spec:
             - name: PORT
               value: "4173"
             - name: GLASSREEF_APP
-              value: reef
+              value: glassreef-web
             - name: GLASSREEF_DIST_DIR
-              value: /app/dist-reef
+              value: /app/dist-glassreef
             - name: GLASSREEF_DEFAULT_API_URL
               value: {{ include "glassreef-stack.controlPlanePublicUrl" . | quote }}
             - name: GLASSREEF_RELAY_INTERNAL_TARGET_URL

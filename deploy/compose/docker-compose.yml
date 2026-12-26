@@ -147,8 +147,8 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "4173"
-      GLASSREEF_APP: reef
-      GLASSREEF_DIST_DIR: /app/dist-reef
+      GLASSREEF_APP: glassreef-web
+      GLASSREEF_DIST_DIR: /app/dist-glassreef
       GLASSREEF_DEFAULT_API_URL: ${GLASSREEF_SCHEME:-http}://${GLASSREEF_HOST:-localhost}:8080
       GLASSREEF_RELAY_PUBLIC_HOST: ${GLASSREEF_HOST:-localhost}
       GLASSREEF_RELAY_INTERNAL_TARGET_URL: http://control-plane:8080

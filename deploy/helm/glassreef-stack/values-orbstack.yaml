@@ -11,23 +11,33 @@ ingress:
   className: nginx
   hosts:
     reefWeb: reef.k8s.orb.local
-    controlPlane: api.k8s.orb.local
-    keycloak: auth.k8s.orb.local
-    agentgateway: gateway.k8s.orb.local
-    jaeger: jaeger.k8s.orb.local
+    controlPlane: reef-api.k8s.orb.local
+    keycloak: reef-auth.k8s.orb.local
+    agentgateway: reef-gateway.k8s.orb.local
+    jaeger: reef-jaeger.k8s.orb.local
 
 keycloak:
-  publicUrl: https://auth.k8s.orb.local
+  serviceType: ClusterIP
+  publicUrl: https://reef-auth.k8s.orb.local
 
 controlPlane:
-  publicUrl: https://api.k8s.orb.local
-  oidcIssuer: https://auth.k8s.orb.local/realms/glassreef
+  serviceType: ClusterIP
+  publicUrl: https://reef-api.k8s.orb.local
+  oidcIssuer: https://reef-auth.k8s.orb.local/realms/glassreef
   oidcInternalIssuer: http://keycloak:8081/realms/glassreef
   oidcJwksUrl: http://keycloak:8081/realms/glassreef/protocol/openid-connect/certs
 
 agentgateway:
-  publicUrl: https://gateway.k8s.orb.local
+  serviceType: ClusterIP
+  publicUrl: https://reef-gateway.k8s.orb.local
 
 reefWeb:
+  serviceType: ClusterIP
   publicUrl: https://reef.k8s.orb.local
   relayLoopbackHost: control-plane
+
+rustfs:
+  serviceType: ClusterIP
+
+observability:
+  jaegerServiceType: ClusterIP
