@@ -1,6 +1,6 @@
 # Design: Federated Group Chat Rooms (Tier-2 Native War Rooms & Tier-1 Matrix Commons)
 
-**Status:** Tier-2 Federated War Rooms Shipped (`v0.3.1`) · Tier-1 Matrix Commons Phase 1 Shipped (`--profile matrix` + `matrix_bridge.py` + `/api/matrix/*`)  
+**Status:** Tier-2 Federated War Rooms Shipped (`v0.3.1`) · Tier-1 Matrix Commons Phases 1 & 2 Shipped (`v0.3.1`)  
 
 ---
 
@@ -38,6 +38,5 @@ For open group chat with external humans and non-GlassReef agent fleets:
   - Matrix homeserver domain allowlist/blocklist (`@alice:partner.org` -> `partner.org`), persistent per-sender sliding-window rate limits, persistent `max_bot_hops=2`, and self-echo suppression (`GLASSREEF_MATRIX_BOT_USER_ID`).
   - Fail-closed HITL reply approval (`draft_for_approval`): `POST /api/matrix/sync` creates pending drafts (`mdraft-*`); nothing is posted to Matrix until an owner/admin calls `POST /api/matrix/drafts/{id}/approve` or `POST /api/matrix/send`.
 
-### Remaining Future Phases (Matrix Commons)
-- **Phase 2:** Governance UI tab for Matrix Commons room sync & draft approval (mirroring the Reef Commons tab in `GovernanceCenterView.tsx`), plus 1-click zero-tool `Draft with Agent` for Matrix drafts.
-- **Phase 3:** Optional Keycloak OIDC login wiring for Tuwunel and public room directory publishing in `glassreef/directory`.
+### Remaining Future Phase (Matrix Commons)
+- **Phase 3:** Optional Keycloak OIDC login wiring for Tuwunel and public Matrix room directory publishing in `glassreef/directory`.

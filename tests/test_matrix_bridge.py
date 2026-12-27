@@ -173,6 +173,11 @@ def test_matrix_http_sync_approve_reject_and_rbac(monkeypatch):
     )
     send_mock = AsyncMock(return_value={"event_id": "$posted_999"})
     monkeypatch.setattr(matrix_routes, "send_matrix_room_message", send_mock)
+    monkeypatch.setattr(
+        matrix_bridge,
+        "_call_zero_tool_draft_llm",
+        AsyncMock(return_value="We received your Q4 summary request and quarantined it for review."),
+    )
 
     client = TestClient(main.app)
 
@@ -190,6 +195,14 @@ def test_matrix_http_sync_approve_reject_and_rbac(monkeypatch):
     assert sync_data["next_batch"] == "s123_batch"
     d1 = sync_data["results"][0]["draft"]["id"]
     d2 = sync_data["results"][1]["draft"]["id"]
+
+    # 2b. Zero-tool Agent Draft generation updates draft_text without posting
+    gen_resp = client.post(f"/api/matrix/drafts/{d1}/generate")
+    assert gen_resp.status_code == 200
+    gen_draft = gen_resp.json()["draft"]
+    assert gen_draft["drafted_by_agent"] is True
+    assert "Q4 summary" in gen_draft["draft_text"]
+    send_mock.assert_not_awaited()
 
     # 3. Approve draft 1 -> posts to Matrix room
     app_resp = client.post(f"/api/matrix/drafts/{d1}/approve", json={"text": "Here is the Q4 summary!"})

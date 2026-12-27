@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from audit import record_audit_event
 from commons_bridge import get_commons_federation_mode, get_commons_reply_mode
 from matrix_bridge import (
+    generate_matrix_agent_draft,
     get_matrix_base_url,
     get_matrix_bot_user_id,
     ingest_matrix_event,
@@ -79,6 +80,22 @@ async def api_matrix_sync(request: Request):
         matrix_state["next_batch"] = next_batch
         store.save(state, tenant_id=tenant_id)
     return {"ok": True, "fetched": len(events), "next_batch": next_batch, "results": results}
+
+
+@router.post("/api/matrix/drafts/{draft_id}/generate")
+async def api_matrix_generate_draft(draft_id: str, request: Request):
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    actor_id = getattr(request.state, "auth", None).user_id if getattr(request.state, "auth", None) else "operator"
+    try:
+        draft = await generate_matrix_agent_draft(tenant_id, draft_id, actor_id=actor_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Matrix agent draft generation failed: {exc}") from exc
+    return {"ok": True, "draft": draft}
 
 
 @router.post("/api/matrix/drafts/{draft_id}/approve")

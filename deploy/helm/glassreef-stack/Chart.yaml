@@ -2,5 +2,5 @@ apiVersion: v2
 name: glassreef-stack
 description: Cloud-portable Helm chart for GlassReef (EKS, AKS, GKE, On-Prem, and OrbStack K8s)
 type: application
-version: 0.3.0
-appVersion: "0.3.0"
+version: 0.3.1
+appVersion: "0.3.1"
