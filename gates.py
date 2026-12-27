@@ -2,17 +2,23 @@
 
 Enforces hard code-level transition invariants inside `PATCH /api/plugins/kanban/tasks/{id}`
 and `reef_kanban.move_card` (replacing prompt-only guidance):
-- `backlog -> in_progress`: requires non-empty card title & body (acceptance criteria).
-- `in_progress -> review`: requires a recorded evidence manifest (`evidence_uri` or `evidence_summary`)
+- `todo -> ready | running` (legacy `backlog -> in_progress`): requires non-empty card title & body
+  (acceptance criteria). `ready` counts as starting work because it auto-dispatches a worker.
+- `running -> review`: requires a recorded evidence manifest (`evidence_uri` or `evidence_summary`)
   and zero `--frozen` path violations.
 - `review -> done`: requires evidence + an independent `factory-qa` `PASS` verdict (distinct from builder).
-- `backlog -> done` (skipping review): blocked unless `force_override` is explicitly granted by an admin.
+- `todo -> done` (skipping review): blocked unless `force_override` is explicitly granted by an admin.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+
+
+# Columns where work starts. Canonical boards use `ready` (queued, auto-dispatches a worker) and
+# `running`; `in_progress` is the legacy name for `running`.
+START_STATUSES = frozenset({"ready", "running", "in_progress"})
 
 
 @dataclass(frozen=True)
@@ -51,11 +57,21 @@ def evaluate_transition(
     # Legacy Matrix Commons cards recorded their column under `column` with no `status`;
     # fall back to it so they are never mistaken for `backlog` and released from quarantine.
     from_status = str(task.get("status") or task.get("column") or "backlog").strip().lower()
+    to_status = str(to_status or "").strip().lower()
     if force_override or to_status == from_status:
         return GateResult(allowed=True)
 
-    # Moving backwards (e.g. review -> in_progress on QA FAIL, or anything -> backlog) is always allowed
-    order = {"triage": -1, "backlog": 0, "ready": 0, "in_progress": 1, "review": 2, "done": 3}
+    # Moving backwards (e.g. review -> running on QA FAIL, or anything -> todo) is always allowed
+    order = {
+        "triage": -1,
+        "backlog": 0,
+        "todo": 0,
+        "ready": 0,
+        "in_progress": 1,
+        "running": 1,
+        "review": 2,
+        "done": 3,
+    }
     if order.get(to_status, 0) < order.get(from_status, 0):
         return GateResult(allowed=True)
 
@@ -79,11 +95,13 @@ def evaluate_transition(
             "Quarantined `source=external_commons` card cannot leave `triage` without explicit human admin triage (`human_triaged=true`)."
         )
 
-    if to_status == "in_progress":
-        if not str(task.get("title", "")).strip():
+    if to_status in START_STATUSES:
+        if not str(task.get("title") or "").strip():
             violations.append("Card must have a non-empty title before starting work.")
-        if require_body_for_start and not str(task.get("body", "")).strip():
-            violations.append("Card must include scope/acceptance criteria (`body`) before moving to `in_progress`.")
+        if require_body_for_start and not str(task.get("body") or "").strip():
+            violations.append(
+                f"Card must include scope/acceptance criteria (`body`) before moving to `{to_status}`."
+            )
 
     elif to_status == "review":
         evidence = task.get("evidence") or {}
