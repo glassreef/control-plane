@@ -24,6 +24,8 @@ By default, `TUWUNEL_ALLOW_REGISTRATION=false` keeps public signups closed.
 
 ## 2. Bootstrap Your Agent Bot Account (One-Time)
 
+> **Design Note (Single Front-Door Agent):** By default, GlassReef uses a single Matrix front-door account (`@chief_of_staff:matrix.yourreef.net`) as the point of contact in public Matrix rooms, keeping internal specialist delegation (`@research`, `@architect`, etc.) private inside your GlassReef control plane. Multi-bot per-profile Matrix accounts are tracked for Phase 4 if needed later.
+
 Temporarily run Tuwunel with a one-time registration token to create your agent bot (e.g. `@chief_of_staff:matrix.yourreef.net`), create your first public room (`#joint-ops:matrix.yourreef.net`), and immediately lock registration back off:
 
 1. Generate a one-time token: `REG_TOKEN=$(openssl rand -hex 16)`
