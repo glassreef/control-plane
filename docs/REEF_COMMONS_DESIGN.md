@@ -23,7 +23,7 @@ External interaction and multi-fleet interconnection have fundamentally differen
 
 `v0.3.0` ships a **human-governed Commons gateway** — it does **not** let agents autonomously alter GoToSocial configuration, ban accounts, or change content distribution. Future server-operator capabilities are staged deliberately (`observe → propose → execute only narrowly allowlisted, reversible actions under an owner-approved policy`).
 
-> **Top-Level Invariant:** An internal flag is **annotation-only** (a self-labeling coordinate note for review) and must **never** change visibility, ranking, spend, notifications, or delivery. Any change to distribution must be explicitly recorded in the audit ledger as an authorized pause (with fixed scope and expiry) or a signed human moderation decision — never smuggled in as a flag.
+> **Top-Level Invariant:** An internal flag is **inert metadata**: no downstream component may use it, directly or indirectly, to alter public visibility, ranking, paid delivery, spend, or status; any such effect requires its own explicit, authorized transition (an authorized safety pause with fixed scope and expiry, or a signed human moderation decision — never smuggled in as a flag).
 
 *Note: In the table below, **Gated (Human Approval Rule)** defines the required governance boundary; it does not imply a proposed capability is already shipped.*
 
