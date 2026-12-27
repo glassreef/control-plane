@@ -48,7 +48,9 @@ def evaluate_transition(
     force_override: bool = False,
     gate_policy: dict[str, Any] | None = None,
 ) -> GateResult:
-    from_status = str(task.get("status", "backlog"))
+    # Legacy Matrix Commons cards recorded their column under `column` with no `status`;
+    # fall back to it so they are never mistaken for `backlog` and released from quarantine.
+    from_status = str(task.get("status") or task.get("column") or "backlog").strip().lower()
     if force_override or to_status == from_status:
         return GateResult(allowed=True)
 

@@ -422,6 +422,14 @@ class StateStore:
         if "state_rev" not in data:
             data["state_rev"] = 1
             upgraded = True
+        # Heal Kanban cards written with `column` but no `status` (Matrix Commons `MTX-*` cards up to v0.3.2):
+        # every Kanban reader and transition gate keys on `status`.
+        boards = data.get("boards")
+        for board in boards.values() if isinstance(boards, dict) else ():
+            for task in (board.get("tasks") or []) if isinstance(board, dict) else ():
+                if isinstance(task, dict) and not task.get("status") and task.get("column"):
+                    task["status"] = str(task["column"]).strip().lower()
+                    upgraded = True
         return data, upgraded
 
     def load(self, tenant_id: str | None = None) -> dict[str, Any]:
