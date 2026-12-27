@@ -266,9 +266,11 @@ def ingest_matrix_event(
             f"**Event ID:** `{event_id}`\n\n"
             f"> {body_text}"
         ),
-        "column": "triage",
+        "status": "triage",
         "assignee": target_profile,
+        "priority": "medium",
         "source": "external_commons",
+        "comments": [],
         "external_commons": envelope,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -111,7 +112,9 @@ def test_matrix_ingest_quarantines_and_deduplicates(monkeypatch):
     state = store.load(tenant_id="reef-default")
     tasks = state["boards"]["glassreef"]["tasks"]
     card = next(t for t in tasks if t["id"] == res["card_id"])
-    assert card["column"] == "triage"
+    # Kanban readers and gates key on `status`; a card without it lands in To Do unquarantined
+    assert card["status"] == "triage"
+    assert "column" not in card
     assert card["source"] == "external_commons"
     assert card["external_commons"]["channel"] == "matrix_commons"
 
@@ -239,3 +242,57 @@ def test_matrix_http_sync_approve_reject_and_rbac(monkeypatch):
     assert client.post("/api/matrix/sync", json={}).status_code == 403
     assert client.post(f"/api/matrix/drafts/{d1}/approve", json={}).status_code == 403
     assert client.post("/api/matrix/send", json={"room_id": room_id, "text": "hi"}).status_code == 403
+
+
+def test_matrix_card_is_listed_in_triage_and_quarantine_gate_holds(monkeypatch):
+    import gates
+    import langgraph_engine
+
+    monkeypatch.setenv("GLASSREEF_MATRIX_BOT_USER_ID", "@chief_of_staff:commons.glassreef.net")
+    res = matrix_bridge.ingest_matrix_event(
+        "reef-default", "!jointops:commons.glassreef.net", _sample_matrix_event(event_id="$evt_gate")
+    )
+    card_id = res["card_id"]
+
+    # Board API shows the card in Triage (not To Do)
+    monkeypatch.setattr(auth, "is_oidc_enabled", lambda: False)
+    board = TestClient(main.app).get("/api/plugins/kanban/board").json()
+    assert card_id in [t["id"] for t in board["columns"]["triage"]]
+    assert card_id not in [t["id"] for t in board["columns"]["todo"]]
+
+    # Agent kanban tools can still list the board and cannot move the card out of Triage
+    listed = json.loads(langgraph_engine._exec_kanban_tool("list_cards", {"column": "triage"}, "chief_of_staff"))
+    assert card_id in [c["id"] for c in listed["cards"]]
+    moved = json.loads(
+        langgraph_engine._exec_kanban_tool("move_card", {"card_id": card_id, "to_column": "ready"}, "chief_of_staff")
+    )
+    assert moved.get("blocked_by_gate") is True
+    assert any("human_triaged=true" in v for v in moved["violations"])
+
+    state = store.load(tenant_id="reef-default")
+    card = next(t for t in state["boards"]["glassreef"]["tasks"] if t["id"] == card_id)
+    assert card["status"] == "triage"
+    assert gates.evaluate_transition(card, "ready").allowed is False
+
+
+def test_legacy_matrix_cards_with_only_column_are_healed_and_stay_quarantined():
+    import gates
+
+    legacy = {
+        "id": "MTX-0LD001",
+        "title": "[Matrix] @alice:partner.org: hello",
+        "body": "Untrusted inbound Matrix message",
+        "column": "triage",
+        "assignee": "chief_of_staff",
+        "source": "external_commons",
+    }
+    # The gate itself treats a legacy `column`-only card as still in Triage
+    assert gates.evaluate_transition(dict(legacy), "ready").allowed is False
+
+    # Loading stored state back-fills `status` so every Kanban reader sees the card in Triage
+    state = store.load(tenant_id="reef-default")
+    state["boards"]["glassreef"]["tasks"].append(dict(legacy))
+    store.save(state, tenant_id="reef-default")
+    healed = store.load(tenant_id="reef-default")
+    card = next(t for t in healed["boards"]["glassreef"]["tasks"] if t["id"] == "MTX-0LD001")
+    assert card["status"] == "triage"
