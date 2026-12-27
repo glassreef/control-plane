@@ -55,7 +55,7 @@ Open **http://localhost:4173** and sign in via 1-click Browser SSO (`dev` / `ree
 ### Option 2: Kubernetes (Helm OCI Chart — OrbStack, EKS, AKS, GKE)
 ```bash
 helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.2.0 -n glassreef-stack --create-namespace \
+  --version 0.3.0 -n glassreef-stack --create-namespace \
   --set-string secrets.googleApiKey="$GOOGLE_API_KEY"
 ```
 
