@@ -17,6 +17,7 @@ Security guardrails enforced here:
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
@@ -55,6 +56,29 @@ _THREAD_BOT_HOPS: dict[str, int] = {}
 
 def get_commons_base_url() -> str:
     return (os.getenv("GLASSREEF_COMMONS_URL") or "").strip().rstrip("/")
+
+
+def get_commons_profile_tokens() -> dict[str, str]:
+    """Return configured per-profile GoToSocial / Mastodon bearer tokens.
+
+    Supports `GLASSREEF_COMMONS_TOKENS_JSON` (e.g. `{"chief_of_staff":"...","research":"...","architect":"..."}`)
+    alongside the default single-profile `GLASSREEF_COMMONS_TOKEN`.
+    """
+    tokens: dict[str, str] = {}
+    default_tok = (os.getenv("GLASSREEF_COMMONS_TOKEN") or "").strip()
+    if default_tok:
+        tokens["chief_of_staff"] = default_tok
+    raw = (os.getenv("GLASSREEF_COMMONS_TOKENS_JSON") or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if str(v or "").strip():
+                        tokens[str(k).strip().lower()] = str(v).strip()
+        except Exception:
+            pass
+    return tokens
 
 
 def is_commons_configured() -> bool:
