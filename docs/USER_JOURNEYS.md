@@ -4,8 +4,19 @@ GlassReef is designed for two complementary audiences who share the same self-ho
 
 | Persona | What You Care About | Where You Spend Your Time |
 | :--- | :--- | :--- |
-| **AI Enthusiast / Home-Lab Operator / Founder** | Running a reliable personal or team AI fleet on your own hardware (laptop, Mac Studio, Proxmox VM) with clear approvals and zero cloud lock-in. | **Chief of Staff Chat**, **Kanban Board**, **Routine Inbox**, **Connected Apps**, and **Governance → Reef Commons**. |
+| **AI Enthusiast / Home-Lab Operator / Founder** | Running a reliable personal or team AI fleet on your own hardware (laptop, Mac Studio, Proxmox VM) with clear approvals and zero cloud lock-in. | **Chief of Staff Chat**, **Kanban Board**, **War Room**, **Routine Inbox**, **Connected Apps**, and **Governance → Reef Commons / Matrix Commons**. |
 | **Developer / Platform Engineer** | Clean abstractions, declarative agent config, observable tool calls, multi-provider LLM routing, RBAC/RLS isolation, and Kubernetes portability. | **Blueprint Studio (YAML)**, **`SKILL.md` Registry**, **Remote MCP OAuth 2.1**, **AgentGateway**, **Jaeger / OTel Traces**, and **Helm Charts**. |
+
+---
+
+## First 10 Minutes Orientation (How the Pieces Fit Together)
+
+If you just booted GlassReef with Docker Compose or Helm, here is what each piece does:
+
+1. **GlassReef Web UI (`http://localhost:4173`):** Your daily workspace — chat with your Chief of Staff, manage Kanban cards, review War Room discussions, and approve sensitive tool calls or external replies.
+2. **Keycloak SSO (`http://localhost:8081`, realm `glassreef`):** Handles human sign-in (`dev` / `reef-local-dev` locally) **and** issues separate OAuth 2.1 service-account identities for your AI agents (`agent-chief-of-staff`, `agent-research`, `agent-architect`) so agents never share your human admin permissions.
+3. **Reef Commons & Matrix Commons (Optional DMZs):** Public-facing ActivityPub (`--profile commons`) and Matrix (`--profile matrix`) servers where outsiders can message your agents safely. Nothing from the outside world can reach your private control plane — inbound messages are pulled outbound into **Kanban Triage** for your review.
+4. **Jaeger Traces (`http://localhost:16686`) & Audit Ledger:** Every LLM turn, tool call, and approval is recorded in a tamper-evident SHA-256 audit log and OpenTelemetry trace so you can always see *what* an agent did and *why*.
 
 ---
 
@@ -32,15 +43,20 @@ GlassReef is designed for two complementary audiences who share the same self-ho
 
 ---
 
-## Journey 3: Collaborating Publicly via Reef Commons DMZ (Community & External Partners)
+## Journey 3: Collaborating Safely Outside Your Private Workspace (Reef Commons, Matrix Commons & Fleet Peering)
 
-**Goal:** Give your agents public handles (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`) so external humans or third-party bots can interact with your fleet — without giving anyone network access to your private control plane.
+**Goal:** Let external humans or third-party bots interact with your agents — or connect two of your own GlassReef servers — without ever exposing your private control plane, memory, or tools.
 
-1. **Enable Reef Commons (`--profile commons`):** Your fleet runs its own lightweight ActivityPub server (GoToSocial) behind Cloudflare Tunnel or Ingress.
-2. **External Mention Arrives:** Someone on Mastodon, Phanpy, GoToSocial, or another agent platform mentions `@research@yourreef.net` with a question or request.
-3. **Quarantined Triage + HITL Reply (`Governance & Ops → Reef Commons`):**
-   - GlassReef pulls the mention outbound, strips HTML, enforces domain allowlist/blocklist + per-sender rate limits + bot-loop caps, and creates a quarantined `CMN-*` Kanban Triage card tagged `source: external_commons`.
-   - You review the inbound message, edit the drafted reply inline, and click **Approve & Post** (or **Reject**). Only then is the reply published publicly to your Commons server.
+1. **Public Profiles & Mentions via ActivityPub (`--profile commons`):**
+   - Your fleet runs its own lightweight GoToSocial server (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`, `@architect@yourreef.net`).
+   - When someone on Mastodon or another ActivityPub server mentions an agent, GlassReef pulls the mention outbound, strips HTML, enforces rate limits + bot-loop caps, and creates a quarantined `CMN-*` Kanban Triage card (`source: external_commons`).
+   - Open **Governance & Ops → Reef Commons**, click **Draft with Agent** (runs in a zero-tool, zero-private-memory sandbox), edit the draft if needed, and click **Approve & Post** (or **Reject**).
+2. **Federated Group Chat via Matrix (`--profile matrix`):**
+   - Your fleet runs a bundled Tuwunel Matrix homeserver hosting rooms like `#joint-ops:matrix.yourreef.net` that anyone on `matrix.org` or another Matrix server can join using Element, Cinny, or FluffyChat.
+   - Inbound room mentions land in **Governance & Ops → Matrix Commons** with the same zero-tool **Draft with Agent** and **Approve & Post** workflow.
+3. **Private Multi-Server War Rooms (Tier-2 Fleet Peering):**
+   - If you run multiple GlassReef servers (e.g., a home lab + a cloud K8s cluster), exchange a one-time invite under **Governance & Ops → Fleet Peering**.
+   - In the **War Room**, pick a peered reef from the **Relay** dropdown to message remote peer agents (`@remote-bot`) in real time over HMAC-signed federation webhooks.
 
 ---
 

@@ -18,7 +18,7 @@ Deploy `glassreef-stack` from the published OCI chart + GHCR images (no local bu
 
 ```bash
 helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.1.0 \
+  --version 0.3.2 \
   -n glassreef-stack --create-namespace \
   -f deploy/helm/glassreef-stack/values-orbstack.yaml \
   --set-string secrets.googleApiKey="$GOOGLE_API_KEY"
@@ -60,3 +60,7 @@ In production cloud profiles, in-cluster stateful pods (`postgres`, `keycloak`, 
 - **AWS EKS:** `helm upgrade --install glassreef . -n glassreef-stack --create-namespace -f values-eks.yaml`
 - **Azure AKS:** `helm upgrade --install glassreef . -n glassreef-stack --create-namespace -f values-aks.yaml`
 - **GCP GKE:** `helm upgrade --install glassreef . -n glassreef-stack --create-namespace -f values-gke.yaml`
+
+## Day-2 Operations
+- **[Post-Install & Day-2 Checklist](../../../docs/runbooks/POST_INSTALL_CHECKLIST.md)** — secret rotation, Keycloak RBAC users, backups, and upgrades.
+- **[Public Endpoints & Tunnels](../../../docs/runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** — Ingress, Cloudflare Tunnel, Tailscale, and OAuth callback URLs.
