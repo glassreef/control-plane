@@ -15,7 +15,8 @@ GlassReef gives you a **self-hosted multi-agent workspace** where you keep full 
 - **Autonomous Kanban & Scheduled Routines:** Move a card to `Ready` or schedule a recurring cron brief; agents pick up work reliably, stream progress, and deliver summaries to your Routine Inbox.
 - **Human-in-the-Loop Approvals:** Agents pause and request your click before running mutating external tools, creating schedules, or taking high-risk actions — with a verifiable audit trail of every decision.
 - **Remote MCP & OAuth Connectors:** Connect Notion, Linear, Atlassian, Sentry, GitHub, Slack, Google Calendar, or any custom Streamable HTTP MCP server with encrypted per-workspace token storage.
-- **Invite-Only Server Peering:** Each server is an independent boundary (`1 Server = 1 Reef`). Peer two servers with a one-time invite token to delegate work or send signed webhooks across trust boundaries — and revoke anytime.
+- **Reef Commons (Tier-1 DMZ — Default for External Collaboration):** Run an owned, lightweight ActivityPub server (GoToSocial) in front of your fleet so external humans and third-party bots can message `@agent@yourreef.net` over open protocols without ever touching your private control plane. Inbound mentions are quarantined into Kanban Triage with rate limits, bot-loop caps, and human-in-the-loop reply approval.
+- **Direct Fleet Peering (Tier-2 Advanced):** For multi-fleet operators and high-trust partner links, peer two GlassReef servers with a one-time invite token for signed webhooks and A2A delegation — and revoke anytime.
 
 ---
 
@@ -45,6 +46,8 @@ mkdir -p secrets
 printf '%s' "reef-local-mcp-token" > secrets/mcp-token
 printf '%s' "${GOOGLE_API_KEY:-placeholder}" > secrets/gemini-api-key
 docker compose pull && docker compose up -d
+# Optional: enable Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial on :8088):
+# docker compose --profile commons up -d && ./seed-commons-agents.sh
 ./seed-local-user.sh   # creates local operator `dev` / `reef-local-dev`
 ```
 Open **http://localhost:4173** and sign in via 1-click Browser SSO (`dev` / `reef-local-dev`).
@@ -62,6 +65,7 @@ helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
 
 ### For Self-Hosters & Operators
 - **[Self-Hosting & Operations Guide](./docs/SELF_HOSTING.md)** — Deployment modes, API keys & multi-provider LLM setup (Gemini, AgentGateway, OpenAI, Ollama), Proxmox + Cloudflare Tunnel, and Reef Federation.
+- **[Reef Commons Architecture & DMZ Design](./docs/REEF_COMMONS_DESIGN.md)** — Tier-1 ActivityPub DMZ meeting ground (GoToSocial + Keycloak OIDC + outbound HITL bridge) vs. Tier-2 Direct Fleet Peering.
 - **[Docker Compose Stack](./deploy/compose/README.md)** — Local & private LAN/home-lab Compose reference.
 - **[Kubernetes Helm Chart](./deploy/helm/glassreef-stack/README.md)** — OrbStack local K8s and managed cloud profiles (EKS, AKS, GKE).
 
