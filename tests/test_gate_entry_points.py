@@ -153,6 +153,46 @@ def test_rest_create_in_todo_without_body_is_allowed(isolated_store):
 
 
 # ---------------------------------------------------------------------------
+# REST: PATCH /api/plugins/kanban/tasks/{id} gates the card as it will be after the edit
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["title", "body"])
+def test_rest_patch_cannot_start_a_card_while_blanking_its_scope(isolated_store, monkeypatch, field):
+    enqueue = AsyncMock(return_value=({"job_id": "dj-x"}, True))
+    monkeypatch.setattr(app_main, "enqueue_and_trigger_dispatch", enqueue)
+    card_id = _seed_card(status="todo")
+
+    resp = TestClient(app_main.app).patch(
+        f"/api/plugins/kanban/tasks/{card_id}?board=glassreef", json={"status": "ready", field: "  "}
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["blocked_by_gate"] is True
+    card = _load_card(card_id)
+    assert card["status"] == "todo"
+    assert card[field].strip()
+    enqueue.assert_not_awaited()
+
+
+def test_rest_patch_can_add_scope_and_start_in_one_request(isolated_store, monkeypatch):
+    enqueue = AsyncMock(return_value=({"job_id": "dj-x"}, True))
+    monkeypatch.setattr(app_main, "enqueue_and_trigger_dispatch", enqueue)
+    card_id = _seed_card(status="todo", body="")
+
+    resp = TestClient(app_main.app).patch(
+        f"/api/plugins/kanban/tasks/{card_id}?board=glassreef",
+        json={"status": "ready", "body": "Acceptance: tests pass"},
+    )
+
+    assert resp.status_code == 200
+    card = _load_card(card_id)
+    assert card["status"] == "ready"
+    assert card["body"] == "Acceptance: tests pass"
+    enqueue.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
 # Agent tool and MCP tool: create_card
 # ---------------------------------------------------------------------------
 
