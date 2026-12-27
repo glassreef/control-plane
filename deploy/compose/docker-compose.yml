@@ -94,6 +94,7 @@ services:
       GLASSREEF_OIDC_JWKS_URL: ${GLASSREEF_OIDC_JWKS_URL-http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs}
       GLASSREEF_OIDC_CLIENT_ID: ${GLASSREEF_OIDC_CLIENT_ID:-glassreef-web}
       GLASSREEF_OIDC_AUDIENCE: ${GLASSREEF_OIDC_AUDIENCE:-glassreef-web}
+      GLASSREEF_AGENT_CLIENT_SECRETS_JSON: ${GLASSREEF_AGENT_CLIENT_SECRETS_JSON:-}
       GLASSREEF_MCP_TOKEN: ${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}
       GLASSREEF_MCP_SIGNING_SECRET: ${GLASSREEF_MCP_SIGNING_SECRET:-reef-local-mcp-signing-secret}
       GLASSREEF_CONNECT_API_TOKEN: ${GLASSREEF_MCP_TOKEN:-reef-local-mcp-token}

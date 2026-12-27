@@ -21,7 +21,12 @@ def register_webhook_dispatcher(fn: Callable[..., Awaitable[dict[str, Any]]]) ->
     _webhook_dispatch_callback = fn
 
 from audit import record_audit_event
-from auth import list_identity_providers_public, mint_profile_identity_jwt
+from auth import (
+    list_agent_keycloak_identities,
+    list_identity_providers_public,
+    mint_keycloak_agent_token,
+    mint_profile_identity_jwt,
+)
 from federation import (
     accept_peering_invite,
     create_peering_invite,
@@ -49,6 +54,29 @@ router = APIRouter()
 @router.get("/api/identity/providers")
 async def api_identity_providers():
     return list_identity_providers_public()
+
+
+@router.get("/api/identity/agents")
+async def api_identity_agents():
+    return list_agent_keycloak_identities()
+
+
+@router.post("/api/identity/agents/{profile}/token")
+async def api_identity_mint_agent_token(profile: str, request: Request):
+    _require_tenant_admin(request)
+    tok = await mint_keycloak_agent_token(profile)
+    # Return verified claims metadata (omit raw token unless explicitly requested by admin for testing)
+    return {
+        "ok": True,
+        "client_id": tok["client_id"],
+        "actor_type": tok["actor_type"],
+        "agent_profile": tok["agent_profile"],
+        "subject": tok["subject"],
+        "tenant_id": tok["tenant_id"],
+        "roles": tok["roles"],
+        "issuer": tok["issuer"],
+        "expires_at": tok["expires_at"],
+    }
 
 
 @router.get("/api/identity/whoami")

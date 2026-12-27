@@ -52,9 +52,12 @@ class AuthContext:
     issuer: str | None = None
     provider_type: str = "keycloak"
     acting_agent: str | None = None
+    actor_type: str = "human"  # human | agent
+    agent_profile: str | None = None
 
 
 _jwks_client_cache: dict[str, jwt.PyJWKClient] = {}
+_agent_token_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _infer_provider_type(issuer: str) -> str:
@@ -407,6 +410,23 @@ def verify_oidc_token(
     elif claims.get("appid"):
         acting_agent = str(claims["appid"])
 
+    raw_actor_type = str(claims.get("actor_type") or "").strip().lower()
+    raw_agent_profile = str(claims.get("agent_profile") or "").strip() or None
+    azp = str(claims.get("azp") or "").strip()
+    is_agent_principal = (
+        raw_actor_type == "agent"
+        or bool(raw_agent_profile)
+        or azp.startswith("agent-")
+    )
+    actor_type = "agent" if is_agent_principal else "human"
+    if is_agent_principal:
+        # Deterministic invariant: Keycloak agent service accounts can NEVER hold human owner/admin roles.
+        roles = tuple(sorted({*(r for r in roles if r not in {"owner", "admin"}), "agent"}))
+        if not raw_agent_profile and azp.startswith("agent-"):
+            raw_agent_profile = azp[len("agent-"):].replace("-", "_")
+        if not acting_agent and raw_agent_profile:
+            acting_agent = f"agent:{raw_agent_profile}"
+
     provider_type = matched_cfg.provider_type if matched_cfg else _infer_provider_type(iss)
     return AuthContext(
         user_id=sub,
@@ -418,6 +438,8 @@ def verify_oidc_token(
         issuer=iss or None,
         provider_type=provider_type,
         acting_agent=acting_agent,
+        actor_type=actor_type,
+        agent_profile=raw_agent_profile,
     )
 
 
@@ -540,3 +562,121 @@ def verify_mcp_tenant_token(token: str) -> dict[str, Any] | None:
         "actor": str(claims.get("sub") or "mcp-agent"),
         "exp": claims.get("exp"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Per-Agent Keycloak Service Account Identities (OAuth 2.1 client_credentials)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_AGENT_PROFILES = ("chief_of_staff", "research", "architect")
+
+
+def get_agent_keycloak_client_id(profile_slug: str) -> str:
+    clean = (profile_slug or "").strip().lower().replace("_", "-")
+    if not clean:
+        raise ValueError("profile_slug is required")
+    return clean if clean.startswith("agent-") else f"agent-{clean}"
+
+
+def _load_agent_client_secrets() -> dict[str, str]:
+    secrets_map: dict[str, str] = {}
+    raw_json = os.getenv("GLASSREEF_AGENT_CLIENT_SECRETS_JSON", "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if str(v or "").strip():
+                        secrets_map[str(k).strip().lower()] = str(v).strip()
+        except Exception:
+            pass
+    for key, val in os.environ.items():
+        if key.startswith("GLASSREEF_AGENT_SECRET_") and val.strip():
+            prof = key[len("GLASSREEF_AGENT_SECRET_"):].strip().lower()
+            secrets_map[prof] = val.strip()
+    return secrets_map
+
+
+def list_agent_keycloak_identities() -> dict[str, Any]:
+    """Return non-secret metadata for per-agent Keycloak service-account identities."""
+    secrets_map = _load_agent_client_secrets()
+    all_profiles = list(dict.fromkeys([*_DEFAULT_AGENT_PROFILES, *secrets_map.keys()]))
+    iss = oidc_issuer()
+    agents = []
+    for prof in all_profiles:
+        cid = get_agent_keycloak_client_id(prof)
+        configured = bool(secrets_map.get(prof) or secrets_map.get(cid))
+        agents.append({
+            "profile": prof,
+            "client_id": cid,
+            "actor_type": "agent",
+            "grant_type": "client_credentials",
+            "configured": configured,
+        })
+    return {
+        "ok": True,
+        "oidc_enabled": is_oidc_enabled(),
+        "issuer": iss or None,
+        "jwks_uri": _default_jwks_uri(iss) if iss else None,
+        "agents": agents,
+    }
+
+
+async def mint_keycloak_agent_token(
+    profile_slug: str,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Mint a real Keycloak RS256 OAuth 2.1 `client_credentials` token for an AI agent."""
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=400, detail="OIDC is not enabled on this server.")
+    prof = (profile_slug or "").strip().lower()
+    cid = get_agent_keycloak_client_id(prof)
+    secrets_map = _load_agent_client_secrets()
+    client_secret = secrets_map.get(prof) or secrets_map.get(cid)
+    if not client_secret:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No Keycloak service-account secret configured for agent '{prof}' (client_id='{cid}').",
+        )
+
+    now = time.time()
+    cached = _agent_token_cache.get(cid)
+    if not force_refresh and cached and cached[0] > now + 30:
+        return cached[1]
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            oidc_token_endpoint(),
+            data={
+                "grant_type": "client_credentials",
+                "client_id": cid,
+                "client_secret": client_secret,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Keycloak agent token request failed ({resp.status_code}): {resp.text[:200]}")
+
+    tok_data = resp.json()
+    access_token = str(tok_data.get("access_token") or "")
+    if not access_token:
+        raise HTTPException(status_code=502, detail="Keycloak did not return an agent access_token.")
+    expires_in = int(tok_data.get("expires_in") or 900)
+    ctx = verify_oidc_token(access_token)
+    result = {
+        "ok": True,
+        "access_token": access_token,
+        "token_type": tok_data.get("token_type") or "Bearer",
+        "expires_in": expires_in,
+        "expires_at": int(now) + expires_in,
+        "client_id": cid,
+        "actor_type": ctx.actor_type,
+        "agent_profile": ctx.agent_profile or prof,
+        "subject": ctx.subject,
+        "tenant_id": ctx.tenant_id,
+        "roles": list(ctx.roles),
+        "issuer": ctx.issuer,
+    }
+    _agent_token_cache[cid] = (now + expires_in, result)
+    return result
