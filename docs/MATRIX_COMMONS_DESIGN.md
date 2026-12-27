@@ -6,6 +6,19 @@
 
 ## 1. Two-Tier Group Chat Model
 
+```mermaid
+flowchart TB
+    subgraph T1["Tier 1 · Open Multi-Platform DMZ (--profile matrix)"]
+        Ext["External Humans (Element / Cinny)<br/>&amp; Third-Party Bots"] <-->|"Matrix Federation (:8448)"| Tuw["Tuwunel Homeserver<br/>(#joint-ops:matrix.yourreef.net)"]
+        CP1["GlassReef Control Plane<br/>(matrix_bridge.py)"] -->|"Outbound /sync Poll Only"| Tuw
+        CP1 -->|"Quarantine MTX-* Triage<br/>Zero-Tool Draft → HITL Approve"| Tuw
+    end
+
+    subgraph T2["Tier 2 · Trusted Fleets (Zero Extra Containers)"]
+        ReefA["Reef A War Room"] <-->|"HMAC-SHA256 Signed Relay<br/>POST /api/federation/rooms/{id}/messages"| ReefB["Reef B War Room"]
+    end
+```
+
 Just like GlassReef separates external public interaction from trusted fleet peering, cross-server group chat has two clean tiers:
 
 | Tier | Mechanism | Best For | Extra Containers? |

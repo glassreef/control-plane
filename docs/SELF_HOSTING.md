@@ -12,6 +12,16 @@ This guide is for **users and operators** deploying GlassReef using published mu
 
 ## 1. Deployment Modes
 
+```mermaid
+flowchart TB
+    Start{"Pick Your Deployment Topology"}
+
+    Start -->|"Solo / Air-gapped"| Local["<b>1. Laptop / 100% Local</b><br/>Docker Compose (127.0.0.1 only)<br/>Bundled OSS + Local Ollama<br/>Zero cloud API keys"]
+    Start -->|"Always-on personal fleet"| HomeLab["<b>2. Home Lab / Proxmox</b><br/>Docker Compose + cloudflared / Tailscale<br/>Optional --profile commons / matrix<br/>Public Edge vs. Private Internal DB"]
+    Start -->|"Local or self-hosted K8s"| LocalK8s["<b>3. Self-Managed K8s</b><br/>Helm OCI Chart (values-orbstack.yaml / k3s)<br/>Bundled Postgres, Keycloak, RustFS, OTel<br/>Multi-Reef peering across namespaces"]
+    Start -->|"Enterprise / Cloud"| CloudK8s["<b>4. Cloud K8s (EKS / AKS / GKE)</b><br/>Helm OCI Chart (-f values-eks/aks/gke.yaml)<br/>Swap to RDS/Cloud SQL, Entra/Okta,<br/>S3/GCS, Grafana / Cloud Trace"]
+```
+
 | Mode | Best For | Command |
 | :--- | :--- | :--- |
 | **Docker Compose (Local / Home Lab / Proxmox)** | Single machine, laptop, or private VM | `docker compose pull && docker compose up -d` |

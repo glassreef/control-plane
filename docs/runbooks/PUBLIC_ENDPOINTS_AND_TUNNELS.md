@@ -6,6 +6,34 @@ By default, GlassReef Docker Compose binds every port strictly to `127.0.0.1`. T
 
 ## 1. Public vs. Private Endpoint Exposure Matrix
 
+```mermaid
+flowchart LR
+    Internet["Public Internet<br/>(Browsers · OAuth · Federation)"] -->|"HTTPS 443"| Edge["Cloudflare Tunnel / Caddy / K8s Ingress"]
+
+    subgraph Public["Exposed via Reverse Proxy / Tunnel (127.0.0.1 bound)"]
+        Web["Web PWA (:4173)<br/>reef.yourdomain.com"]
+        API["Control Plane API (:8080)<br/>api.yourdomain.com"]
+        Auth["Keycloak OIDC (:8081)<br/>auth.yourdomain.com"]
+        DMZ["Optional DMZ Sidecars<br/>GoToSocial (:8088) · Tuwunel (:8448)"]
+    end
+
+    subgraph Private["STRICTLY PRIVATE · Internal Network Only (NEVER Expose)"]
+        PG["PostgreSQL 16 (:5432)"]
+        S3["RustFS S3 (:9000 / :9001)"]
+        OTel["OTel Collector (:4317 / :4318)"]
+        Jaeger["Jaeger UI (:16686)<br/>(SSH / Tailscale / Zero Trust only)"]
+    end
+
+    Edge --> Web
+    Edge --> API
+    Edge --> Auth
+    Edge -.->|"Optional profiles"| DMZ
+    API --> PG
+    API --> S3
+    API --> OTel
+    OTel --> Jaeger
+```
+
 Never expose your entire container stack to the internet. Only 3 endpoints are needed for remote access (plus 1 optional DMZ endpoint for Reef Commons):
 
 | Service | Local Port | Expose Publicly? | Example Public Hostname | Notes |

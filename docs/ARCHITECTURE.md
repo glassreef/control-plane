@@ -53,6 +53,15 @@ flowchart TB
 
 ## 3. Database & Tenant Isolation Architecture (10-table `NOBYPASSRLS`)
 
+```mermaid
+flowchart LR
+    Req["Verified Request<br/>(Human OIDC or Agent SA)"] --> Conn["tenant_conn(tenant_id)<br/>SET LOCAL ROLE reef_tenant_rls<br/>SET LOCAL app.current_tenant_id"]
+    Conn --> RLS{"Postgres 16 FORCE RLS<br/>(NOBYPASSRLS)"}
+    RLS --> Core["Core &amp; Workflow<br/>tenant_state · kanban_tasks<br/>kanban_dispatch_jobs (SKIP LOCKED)"]
+    RLS --> Conv["Conversation &amp; Memory<br/>chat_messages · room_events<br/>memory_entries (pgvector + FTS)<br/>session_events"]
+    RLS --> Sec["Security &amp; Federation<br/>connector_tokens (Fernet)<br/>audit_events (SHA-256 Chain)<br/>federation_peers"]
+```
+
 All **10 tenant-scoped tables** in Postgres enforce physical Row-Level Security (`ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`) using a dedicated `reef_tenant_rls` role with **`NOBYPASSRLS`** and a pooled transaction wrapper (`tenant_conn`). Every transaction runs `SET LOCAL ROLE reef_tenant_rls` and binds `app.current_tenant_id` to the caller's verified `tenant_id`:
 
 | Table | Category | Purpose |
@@ -73,6 +82,38 @@ All **10 tenant-scoped tables** in Postgres enforce physical Row-Level Security 
 ---
 
 ## 4. Defense-in-Depth Tool Governance & WebSocket Security
+
+```mermaid
+sequenceDiagram
+    participant H as Human Operator
+    participant LG as LangGraph Engine
+    participant POL as Profile Policy + gates.py
+    participant PG as Postgres Checkpointer
+    participant MCP as Remote MCP / Tool
+    participant AUD as SHA-256 Audit + OTel
+
+    H->>LG: Send message / Dispatch Kanban card
+    LG->>POL: Filter allowed_tools / denied_tools (deny overrides *)
+    POL-->>LG: Permitted tool schema
+    LG->>POL: Agent invokes tool_node(tool, args)
+    alt Read-only tool
+        POL->>MCP: Execute tool call
+        MCP-->>LG: Tool result
+        LG->>AUD: Record span + audit event
+        LG-->>H: Synthesized response
+    else Mutating or approval_required tool
+        POL->>PG: interrupt() durable checkpoint
+        PG-->>H: Pending Approval Card in UI
+        H->>PG: Approve / Reject decision
+        PG->>LG: Command(resume=decision)
+        opt Approved
+            LG->>MCP: Execute mutating tool call
+            MCP-->>LG: Result
+        end
+        LG->>AUD: Append SHA-256 hash-chained verdict + OTel trace
+        LG-->>H: Final response
+    end
+```
 
 1. **Control Plane (`langgraph_engine.py` + `GET/PUT /api/profiles/{profile}/policy`):** Each agent profile declares `allowed_tools`, `denied_tools` (deny always overrides wildcard `*`), and `approval_required_tools`. Disallowed tools are filtered out before the LLM prompt and double-enforced in `tool_node` with `policy.tool.deny` audit events, while `approval_required_tools` deterministically pause for human approval before remote MCP or local Kanban tool calls.
 2. **Data Plane (`deploy/agentgateway/`):** `agentgateway.dev` enforces `mcpAuthentication` (strict RS256 OIDC JWT) plus CEL `mcpAuthorization` rules on `/mcp`.

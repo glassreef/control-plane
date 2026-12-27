@@ -9,6 +9,35 @@ Teams rarely replace their existing Identity Provider (**Microsoft Entra ID**, *
 
 ## 1. The Four Swappable Planes & Contracts
 
+```mermaid
+flowchart LR
+    subgraph Defaults["Bundled OSS Reference Stack"]
+        D1["Keycloak 26"]
+        D2["AgentGateway (Rust)"]
+        D3["Postgres 16 (pgvector) + RustFS"]
+        D4["SKIP LOCKED + Ticker + Jaeger"]
+    end
+
+    subgraph Contracts["Narrow Standard Contracts"]
+        C1["OIDC RS256 JWKS<br/>RFC 8693 (sub + act)"]
+        C2["OpenAI /v1 · MCP · A2A<br/>W3C traceparent"]
+        C3["ANSI Postgres NOBYPASSRLS<br/>BlobStore (s3://, gs://)"]
+        C4["dispatch_queue.py<br/>/internal/cron/tick · OTLP/HTTP"]
+    end
+
+    subgraph Swaps["Cloud &amp; Enterprise Swap-Ins"]
+        S1["Entra ID · Okta<br/>Google Workspace · SPIFFE"]
+        S2["Kong AI · Azure APIM<br/>AWS AgentCore · Envoy AI"]
+        S3["RDS / Aurora · Cloud SQL<br/>S3 Object Lock · GCS · R2"]
+        S4["Cloud Tasks · AWS SQS<br/>Grafana Tempo · Datadog"]
+    end
+
+    D1 --- C1 --- S1
+    D2 --- C2 --- S2
+    D3 --- C3 --- S3
+    D4 --- C4 --- S4
+```
+
 | Plane | Reference Default | Swap-Ins | Contract / Standard Boundary |
 | :--- | :--- | :--- | :--- |
 | **1. Identity & Workload Federation** | Keycloak 26 | **Microsoft Entra ID** (+ Entra Agent ID), **Okta**, **Google Workspace**, **SPIFFE/SPIRE**, multi-IdP hybrid | `GLASSREEF_OIDC_FEDERATED_ISSUERS` multi-issuer JWKS allowlist (`auth.py`) + **RFC 8693 (`sub` + `act`)** |

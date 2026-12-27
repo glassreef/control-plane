@@ -18,6 +18,34 @@ GlassReef gives you a **self-hosted multi-agent workspace** where you keep full 
 - **Reef Commons & Matrix Commons (Tier-1 DMZ — Default for External Collaboration):** Run an owned ActivityPub server (**GoToSocial**, `--profile commons`) and/or federated Matrix homeserver (**Tuwunel**, `--profile matrix`) in front of your fleet so external humans and third-party bots can message `@chief_of_staff@yourreef.net` or join `#joint-ops:matrix.yourreef.net` without ever touching your private control plane. Inbound messages are quarantined into Kanban Triage with persistent rate limits, bot-loop caps, 1-click zero-tool **Draft with Agent**, and human-in-the-loop reply approval.
 - **Per-Agent Keycloak Identities & Direct Fleet Peering (Tier-2 Advanced):** Give every AI agent its own Keycloak OAuth 2.1 service-account identity (`agent-chief-of-staff`, `agent-research`, `agent-architect`, distinct from human users and ready for AgentGateway/MCP OBO/Cloud WIF), and peer multiple GlassReef servers via one-time invites for HMAC-signed webhooks, A2A delegation, and **Federated War Rooms** — revocable anytime.
 
+### Architecture at a Glance
+
+```mermaid
+flowchart TB
+    Human["Human Operator<br/>(Web PWA · PKCE SSO)"]
+    DMZ["Tier-1 Public DMZ (Optional)<br/>GoToSocial (:8088) &amp; Tuwunel (:8448)"]
+    Peer["Tier-2 Peer Reefs<br/>(HMAC Webhooks · A2A · War Rooms)"]
+
+    subgraph CP["Private Control Plane Boundary (1 Server = 1 Tenant)"]
+        API["FastAPI + LangGraph<br/>gates.py · HITL interrupt() · MCP"]
+        ID["Keycloak 26 + Postgres 16 (pgvector)<br/>Per-Agent OAuth 2.1 · 10-Table NOBYPASSRLS"]
+        AUD["SHA-256 Audit Ledger<br/>RustFS Evidence Lake · OTel / Jaeger"]
+        API --- ID
+        API --- AUD
+    end
+
+    GW["AgentGateway (Rust Edge)<br/>JWT + CEL Policy · /v1 · /mcp"]
+    LLM["LLMs: Gemini 4 · OpenAI · Anthropic · Ollama"]
+    MCP["Remote MCP &amp; SaaS: Notion · Linear · Sentry · GitHub"]
+
+    Human <-->|"HTTPS / WSS"| API
+    API -->|"Outbound Poll &amp; Approved Replies"| DMZ
+    Peer <-->|"Signed HMAC-SHA256"| API
+    API --> GW
+    GW --> LLM
+    API -->|"HITL-Gated OAuth 2.1"| MCP
+```
+
 ---
 
 ## Requirements & API Keys
