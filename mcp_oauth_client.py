@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ from typing import Any
 import httpx
 
 from db import (
+    delete_connector_token,
     get_connector_token_decrypted,
     pop_ephemeral_state,
     put_ephemeral_state,
@@ -32,6 +34,140 @@ from state_store import store
 
 _STATE_TTL = 600
 _RESOURCE_META_RE = re.compile(r'resource_metadata="([^"]+)"', re.IGNORECASE)
+_VALID_AUTH_MODES = frozenset({"oauth2", "bearer", "headers", "none"})
+_DISALLOWED_CUSTOM_HEADER_NAMES = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        "te",
+        "keep-alive",
+        "proxy-connection",
+    }
+)
+
+# Single-source-of-truth curated catalog of hosted Streamable HTTP MCP servers.
+REMOTE_MCP_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "name": "notion",
+        "label": "Notion",
+        "category": "Knowledge & Docs",
+        "description": "Pages, databases & workspace search",
+        "url": "https://mcp.notion.com/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "atlassian",
+        "label": "Atlassian",
+        "category": "Knowledge & Docs",
+        "description": "Jira issues & Confluence pages",
+        "url": "https://mcp.atlassian.com/v1/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "context7",
+        "label": "Context7 Docs",
+        "category": "Knowledge & Docs",
+        "description": "Up-to-date library & SDK documentation (Public)",
+        "url": "https://mcp.context7.com/mcp",
+        "authMode": "none",
+        "requiresOAuth": False,
+    },
+    {
+        "name": "deepwiki",
+        "label": "DeepWiki",
+        "category": "Knowledge & Docs",
+        "description": "GitHub repository wiki & architecture Q&A (Public)",
+        "url": "https://mcp.deepwiki.com/mcp",
+        "authMode": "none",
+        "requiresOAuth": False,
+    },
+    {
+        "name": "linear",
+        "label": "Linear",
+        "category": "Issue Tracking & Code",
+        "description": "Issues, cycles, projects & roadmaps",
+        "url": "https://mcp.linear.app/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "github",
+        "label": "GitHub",
+        "category": "Issue Tracking & Code",
+        "description": "Repositories, pull requests, issues & workflows",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "sentry",
+        "label": "Sentry",
+        "category": "Issue Tracking & Code",
+        "description": "Production errors, stack traces & releases",
+        "url": "https://mcp.sentry.dev/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "cloudflare",
+        "label": "Cloudflare",
+        "category": "Cloud & Infrastructure",
+        "description": "Workers, D1, R2, KV & edge bindings",
+        "url": "https://bindings.mcp.cloudflare.com/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "vercel",
+        "label": "Vercel",
+        "category": "Cloud & Infrastructure",
+        "description": "Deployments, build logs & projects",
+        "url": "https://mcp.vercel.com",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "supabase",
+        "label": "Supabase",
+        "category": "Cloud & Infrastructure",
+        "description": "Postgres, Auth, Storage & Edge Functions",
+        "url": "https://mcp.supabase.com/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "neon",
+        "label": "Neon",
+        "category": "Cloud & Infrastructure",
+        "description": "Serverless Postgres databases & branches",
+        "url": "https://mcp.neon.tech/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "figma",
+        "label": "Figma",
+        "category": "Design & Business",
+        "description": "Design files, components & variables",
+        "url": "https://mcp.figma.com/mcp",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+    {
+        "name": "stripe",
+        "label": "Stripe",
+        "category": "Design & Business",
+        "description": "Payments, customers, invoices & billing",
+        "url": "https://mcp.stripe.com",
+        "authMode": "oauth2",
+        "requiresOAuth": True,
+    },
+)
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -270,23 +406,67 @@ async def discover_mcp_oauth_metadata(mcp_url: str) -> dict[str, Any]:
     }
 
 
+def _normalize_auth_mode(raw: str | None) -> str:
+    mode = str(raw or "oauth2").strip().lower()
+    if mode not in _VALID_AUTH_MODES:
+        raise ValueError(f"Unsupported auth_mode '{mode}'. Expected one of: {', '.join(sorted(_VALID_AUTH_MODES))}")
+    return mode
+
+
+def _sanitize_custom_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    if not headers:
+        return {}
+    if not isinstance(headers, dict):
+        raise ValueError("custom_headers must be an object mapping header names to string values")
+    clean: dict[str, str] = {}
+    for raw_k, raw_v in headers.items():
+        k = str(raw_k or "").strip()
+        v = str(raw_v or "").strip()
+        if not k or not v:
+            continue
+        if any(c in k for c in "\r\n:") or any(c in v for c in "\r\n"):
+            raise ValueError(f"Invalid header name or value for '{k}'")
+        if k.lower() in _DISALLOWED_CUSTOM_HEADER_NAMES:
+            raise ValueError(f"Header '{k}' is not allowed in custom MCP headers")
+        clean[k] = v
+    return clean
+
+
+def invalidate_remote_mcp_tools_cache(tenant_id: str | None = None) -> None:
+    if tenant_id is None:
+        _REMOTE_TOOLS_CACHE.clear()
+    else:
+        _REMOTE_TOOLS_CACHE.pop(tenant_id, None)
+
+
 def register_remote_mcp_server(
     *,
     tenant_id: str,
     name: str,
     url: str,
     client_id: str = "",
+    auth_mode: str = "oauth2",
+    bearer_token: str = "",
+    custom_headers: dict[str, Any] | None = None,
+    enabled: bool = True,
 ) -> dict[str, Any]:
     clean_url = validate_remote_mcp_url(url)
+    mode = _normalize_auth_mode(auth_mode)
+    clean_headers = _sanitize_custom_headers(custom_headers)
     slug = re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or f"mcp-{secrets.token_hex(3)}"
     state = store.load()
     remotes = state.setdefault("remote_mcp_servers", [])
     existing = next((r for r in remotes if r["name"] == slug and r.get("tenant_id", "reef-default") == tenant_id), None)
+
+    header_keys = sorted(clean_headers.keys()) if clean_headers else (list(existing.get("header_keys") or []) if existing and mode == "headers" else [])
     entry = {
         "name": slug,
         "tenant_id": tenant_id,
         "url": clean_url,
         "client_id": client_id.strip() or None,
+        "auth_mode": mode,
+        "enabled": bool(enabled),
+        "header_keys": header_keys,
         "transport": "streamable_http",
         "updated_at": int(time.time() * 1000),
     }
@@ -295,7 +475,103 @@ def register_remote_mcp_server(
     else:
         remotes.append(entry)
     store.save(state)
+
+    if mode == "bearer" and bearer_token.strip():
+        upsert_connector_token(
+            tenant_id=tenant_id,
+            provider=f"mcp:{slug}",
+            access_token=bearer_token.strip(),
+            account_label=f"{slug} (Bearer)",
+            granted_scopes=["bearer"],
+        )
+    elif mode == "headers" and clean_headers:
+        upsert_connector_token(
+            tenant_id=tenant_id,
+            provider=f"mcp-headers:{slug}",
+            access_token=json.dumps(clean_headers),
+            account_label=f"{slug} ({len(clean_headers)} header{'s' if len(clean_headers) != 1 else ''})",
+            granted_scopes=header_keys,
+        )
+
+    invalidate_remote_mcp_tools_cache(tenant_id)
     return entry
+
+
+def update_remote_mcp_server(
+    *,
+    tenant_id: str,
+    server_name: str,
+    url: str | None = None,
+    client_id: str | None = None,
+    auth_mode: str | None = None,
+    bearer_token: str | None = None,
+    custom_headers: dict[str, Any] | None = None,
+    enabled: bool | None = None,
+) -> dict[str, Any]:
+    state = store.load()
+    remotes = state.setdefault("remote_mcp_servers", [])
+    existing = next(
+        (r for r in remotes if r["name"] == server_name and r.get("tenant_id", "reef-default") == tenant_id),
+        None,
+    )
+    if not existing:
+        raise KeyError(f"Remote MCP server '{server_name}' not found")
+
+    if url is not None and url.strip():
+        existing["url"] = validate_remote_mcp_url(url)
+    if client_id is not None:
+        existing["client_id"] = client_id.strip() or None
+    if auth_mode is not None:
+        existing["auth_mode"] = _normalize_auth_mode(auth_mode)
+    if enabled is not None:
+        existing["enabled"] = bool(enabled)
+
+    eff_mode = str(existing.get("auth_mode") or "oauth2")
+    if custom_headers is not None:
+        clean_headers = _sanitize_custom_headers(custom_headers)
+        existing["header_keys"] = sorted(clean_headers.keys())
+        if clean_headers:
+            upsert_connector_token(
+                tenant_id=tenant_id,
+                provider=f"mcp-headers:{server_name}",
+                access_token=json.dumps(clean_headers),
+                account_label=f"{server_name} ({len(clean_headers)} header{'s' if len(clean_headers) != 1 else ''})",
+                granted_scopes=existing["header_keys"],
+            )
+    if bearer_token is not None and bearer_token.strip():
+        upsert_connector_token(
+            tenant_id=tenant_id,
+            provider=f"mcp:{server_name}",
+            access_token=bearer_token.strip(),
+            account_label=f"{server_name} (Bearer)",
+            granted_scopes=["bearer"],
+        )
+    if eff_mode == "none":
+        delete_connector_token(f"mcp:{server_name}", tenant_id=tenant_id)
+        delete_connector_token(f"mcp-headers:{server_name}", tenant_id=tenant_id)
+        existing["header_keys"] = []
+
+    existing["updated_at"] = int(time.time() * 1000)
+    store.save(state)
+    invalidate_remote_mcp_tools_cache(tenant_id)
+    return dict(existing)
+
+
+def delete_remote_mcp_server(*, tenant_id: str, server_name: str) -> bool:
+    state = store.load()
+    remotes = state.get("remote_mcp_servers", [])
+    remaining = [
+        r for r in remotes
+        if not (r["name"] == server_name and r.get("tenant_id", "reef-default") == tenant_id)
+    ]
+    removed = len(remaining) != len(remotes)
+    if removed:
+        state["remote_mcp_servers"] = remaining
+        store.save(state)
+    delete_connector_token(f"mcp:{server_name}", tenant_id=tenant_id)
+    delete_connector_token(f"mcp-headers:{server_name}", tenant_id=tenant_id)
+    invalidate_remote_mcp_tools_cache(tenant_id)
+    return removed
 
 
 def list_remote_mcp_servers(tenant_id: str) -> list[dict[str, Any]]:
@@ -304,16 +580,52 @@ def list_remote_mcp_servers(tenant_id: str) -> list[dict[str, Any]]:
     for r in state.get("remote_mcp_servers", []):
         if r.get("tenant_id", "reef-default") != tenant_id:
             continue
+        mode = str(r.get("auth_mode") or "oauth2")
+        enabled = r.get("enabled", True) is not False
         tok = get_connector_token_decrypted(f"mcp:{r['name']}", tenant_id=tenant_id)
+        hdr_tok = get_connector_token_decrypted(f"mcp-headers:{r['name']}", tenant_id=tenant_id) if mode == "headers" else None
+        if mode == "none":
+            connected = True
+            token_preview = None
+            account_label = "Public (no auth)"
+        elif mode == "headers":
+            connected = bool(hdr_tok)
+            token_preview = hdr_tok["tokenPreview"] if hdr_tok else None
+            account_label = hdr_tok["accountLabel"] if hdr_tok else None
+        else:
+            connected = bool(tok)
+            token_preview = tok["tokenPreview"] if tok else None
+            account_label = tok["accountLabel"] if tok else None
         out.append(
             {
                 **r,
-                "connected": bool(tok),
-                "tokenPreview": tok["tokenPreview"] if tok else None,
-                "accountLabel": tok["accountLabel"] if tok else None,
+                "authMode": mode,
+                "auth_mode": mode,
+                "enabled": enabled,
+                "headerKeys": list(r.get("header_keys") or []),
+                "connected": connected,
+                "tokenPreview": token_preview,
+                "accountLabel": account_label,
             }
         )
     return out
+
+
+def get_remote_mcp_catalog(tenant_id: str) -> list[dict[str, Any]]:
+    """Return the curated Remote MCP catalog enriched with tenant registration/connection state."""
+    registered = {s["name"]: s for s in list_remote_mcp_servers(tenant_id)}
+    items: list[dict[str, Any]] = []
+    for preset in REMOTE_MCP_CATALOG:
+        srv = registered.get(preset["name"])
+        items.append(
+            {
+                **preset,
+                "registered": srv is not None,
+                "connected": bool(srv and srv.get("connected")),
+                "enabled": bool(srv.get("enabled", True)) if srv else False,
+            }
+        )
+    return items
 
 
 async def start_remote_mcp_oauth(
@@ -456,11 +768,24 @@ async def complete_remote_mcp_oauth(
         account_label=f"{server_name} ({urllib.parse.urlparse(pending['mcp_url']).netloc})",
         granted_scopes=pending["scopes"],
     )
+    # Persist discovered token_endpoint & client_id for transparent refresh_token retries.
+    try:
+        st = store.load(pending["tenant_id"])
+        for srv in st.get("remote_mcp_servers", []):
+            if srv.get("name") == server_name and srv.get("tenant_id", "reef-default") == pending["tenant_id"]:
+                srv["token_endpoint"] = pending["token_endpoint"]
+                if pending.get("client_id"):
+                    srv["oauth_client_id"] = pending["client_id"]
+                store.save(st, pending["tenant_id"])
+                break
+    except Exception:
+        pass
+    invalidate_remote_mcp_tools_cache(pending["tenant_id"])
     return {"ok": True, "returnUrl": pending["return_url"], **saved}
 
 
 # ---------------------------------------------------------------------------
-# Dynamic Remote MCP Tool Discovery (`tools/list`) & Execution (`tools/call`)
+# Dynamic Remote MCP Tool Discovery (`tools/list`), Testing & Execution (`tools/call`)
 # ---------------------------------------------------------------------------
 _REMOTE_TOOLS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _SAFE_IDENT_RE = re.compile(r"[^a-zA-Z0-9_]+")
@@ -480,8 +805,6 @@ def _parse_mcp_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
                 payload = line[5:].strip()
                 if payload:
                     try:
-                        import json
-
                         obj = json.loads(payload)
                         if isinstance(obj, dict) and ("result" in obj or "error" in obj):
                             return obj
@@ -495,8 +818,236 @@ def _parse_mcp_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:
         return {}
 
 
+def _build_remote_mcp_headers(tenant_id: str, srv_name: str, auth_mode: str = "oauth2") -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    mode = str(auth_mode or "oauth2").strip().lower()
+    if mode == "none":
+        return headers
+    if mode == "headers":
+        hdr_tok = get_connector_token_decrypted(f"mcp-headers:{srv_name}", tenant_id=tenant_id)
+        if hdr_tok and hdr_tok.get("accessToken"):
+            try:
+                parsed = json.loads(hdr_tok["accessToken"])
+                if isinstance(parsed, dict):
+                    headers.update(_sanitize_custom_headers(parsed))
+            except Exception:
+                pass
+        return headers
+    tok = get_connector_token_decrypted(f"mcp:{srv_name}", tenant_id=tenant_id)
+    if tok and tok.get("accessToken"):
+        headers["Authorization"] = f"Bearer {tok['accessToken']}"
+    return headers
+
+
+def _lookup_remote_mcp_server(tenant_id: str, server_name: str) -> dict[str, Any] | None:
+    try:
+        state = store.load(tenant_id)
+    except Exception:
+        return None
+    return next(
+        (
+            r
+            for r in state.get("remote_mcp_servers", [])
+            if r.get("name") == server_name and r.get("tenant_id", "reef-default") == tenant_id
+        ),
+        None,
+    )
+
+
+async def _try_refresh_remote_mcp_oauth(client: httpx.AsyncClient, tenant_id: str, srv: dict[str, Any] | None) -> str | None:
+    if not srv or str(srv.get("auth_mode") or "oauth2") != "oauth2":
+        return None
+    token_endpoint = str(srv.get("token_endpoint") or "").strip()
+    if not token_endpoint:
+        return None
+    srv_name = str(srv.get("name") or "").strip()
+    tok = get_connector_token_decrypted(f"mcp:{srv_name}", tenant_id=tenant_id)
+    refresh_token = str((tok or {}).get("refreshToken") or "").strip()
+    if not refresh_token:
+        return None
+    client_id = str(srv.get("oauth_client_id") or srv.get("client_id") or "glassreef-web").strip()
+    try:
+        resp = await _safe_mcp_request(
+            client,
+            "POST",
+            token_endpoint,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+            },
+            headers={"Accept": "application/json"},
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        new_access = str(data.get("access_token") or "").strip()
+        if not new_access:
+            return None
+        upsert_connector_token(
+            tenant_id=tenant_id,
+            provider=f"mcp:{srv_name}",
+            access_token=new_access,
+            refresh_token=str(data.get("refresh_token") or refresh_token),
+            account_label=str((tok or {}).get("accountLabel") or f"{srv_name}"),
+            granted_scopes=list((tok or {}).get("grantedScopes") or ["openid"]),
+        )
+        return new_access
+    except Exception:
+        return None
+
+
+def _needs_session_handshake(resp: httpx.Response) -> bool:
+    if resp.status_code in (400, 404, 406):
+        low = (resp.text or "").lower()
+        if any(k in low for k in ("session", "initialize", "mcp-session-id")):
+            return True
+    if 200 <= resp.status_code < 300:
+        rpc = _parse_mcp_jsonrpc_response(resp)
+        err = rpc.get("error")
+        if isinstance(err, dict):
+            msg = str(err.get("message") or "").lower()
+            if any(k in msg for k in ("session", "initialize", "not initialized")):
+                return True
+    return False
+
+
+async def _mcp_jsonrpc_post(
+    client: httpx.AsyncClient,
+    srv_url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    tenant_id: str = "",
+    srv: dict[str, Any] | None = None,
+) -> httpx.Response:
+    req_headers = dict(headers)
+    resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+    if resp.status_code == 401 and tenant_id and srv:
+        refreshed = await _try_refresh_remote_mcp_oauth(client, tenant_id, srv)
+        if refreshed:
+            req_headers["Authorization"] = f"Bearer {refreshed}"
+            resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+    if _needs_session_handshake(resp):
+        init_resp = await _safe_mcp_request(
+            client,
+            "POST",
+            srv_url,
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "glassreef-mcp", "version": "1.0"},
+                },
+            },
+            headers=req_headers,
+        )
+        session_id = init_resp.headers.get("mcp-session-id") or init_resp.headers.get("Mcp-Session-Id")
+        if session_id:
+            req_headers["Mcp-Session-Id"] = session_id
+        if 200 <= init_resp.status_code < 300:
+            resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+    return resp
+
+
+async def test_remote_mcp_server(*, tenant_id: str, server_name: str) -> dict[str, Any]:
+    """Probe a registered remote MCP server (`tools/list` with session handshake fallback)."""
+    srv = _lookup_remote_mcp_server(tenant_id, server_name)
+    if not srv:
+        raise KeyError(f"Remote MCP server '{server_name}' not found")
+    srv_url = str(srv.get("url") or "").strip()
+    auth_mode = str(srv.get("auth_mode") or "oauth2")
+    headers = _build_remote_mcp_headers(tenant_id, server_name, auth_mode)
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            resp = await _mcp_jsonrpc_post(
+                client,
+                srv_url,
+                headers,
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                tenant_id=tenant_id,
+                srv=srv,
+            )
+    except Exception as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": False,
+            "server": server_name,
+            "url": srv_url,
+            "authMode": auth_mode,
+            "statusCode": None,
+            "latencyMs": latency_ms,
+            "toolCount": 0,
+            "toolsPreview": [],
+            "authRequired": False,
+            "error": str(exc) or type(exc).__name__,
+        }
+
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    if resp.status_code in (401, 403):
+        return {
+            "ok": False,
+            "server": server_name,
+            "url": srv_url,
+            "authMode": auth_mode,
+            "statusCode": resp.status_code,
+            "latencyMs": latency_ms,
+            "toolCount": 0,
+            "toolsPreview": [],
+            "authRequired": True,
+            "error": f"HTTP {resp.status_code}: authorization required ({auth_mode}).",
+        }
+    if resp.status_code >= 400:
+        return {
+            "ok": False,
+            "server": server_name,
+            "url": srv_url,
+            "authMode": auth_mode,
+            "statusCode": resp.status_code,
+            "latencyMs": latency_ms,
+            "toolCount": 0,
+            "toolsPreview": [],
+            "authRequired": False,
+            "error": f"HTTP {resp.status_code}: {(resp.text or '')[:200]}",
+        }
+    rpc = _parse_mcp_jsonrpc_response(resp)
+    if "error" in rpc:
+        return {
+            "ok": False,
+            "server": server_name,
+            "url": srv_url,
+            "authMode": auth_mode,
+            "statusCode": resp.status_code,
+            "latencyMs": latency_ms,
+            "toolCount": 0,
+            "toolsPreview": [],
+            "authRequired": False,
+            "error": str(rpc["error"]),
+        }
+    tools = [t for t in ((rpc.get("result") or {}).get("tools") or []) if isinstance(t, dict) and t.get("name")]
+    return {
+        "ok": True,
+        "server": server_name,
+        "url": srv_url,
+        "authMode": auth_mode,
+        "statusCode": resp.status_code,
+        "latencyMs": latency_ms,
+        "toolCount": len(tools),
+        "toolsPreview": [str(t["name"]) for t in tools[:8]],
+        "authRequired": False,
+        "error": None,
+    }
+
+
 async def discover_remote_mcp_tools(tenant_id: str, ttl_sec: float = 60.0) -> list[dict[str, Any]]:
-    """Discover tools from all registered remote MCP servers for this tenant (cached)."""
+    """Discover tools from all registered, enabled remote MCP servers for this tenant (cached)."""
     now = time.time()
     cached = _REMOTE_TOOLS_CACHE.get(tenant_id)
     if cached and cached[0] > now:
@@ -507,24 +1058,22 @@ async def discover_remote_mcp_tools(tenant_id: str, ttl_sec: float = 60.0) -> li
 
     async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
         for srv in servers:
+            if srv.get("enabled", True) is False:
+                continue
             srv_name = str(srv.get("name") or "").strip()
             srv_url = str(srv.get("url") or "").strip()
             if not srv_name or not srv_url.startswith(("http://", "https://")):
                 continue
-            tok = get_connector_token_decrypted(f"mcp:{srv_name}", tenant_id=tenant_id)
-            headers = {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-            }
-            if tok and tok.get("accessToken"):
-                headers["Authorization"] = f"Bearer {tok['accessToken']}"
+            auth_mode = str(srv.get("auth_mode") or srv.get("authMode") or "oauth2")
+            headers = _build_remote_mcp_headers(tenant_id, srv_name, auth_mode)
             try:
-                resp = await _safe_mcp_request(
+                resp = await _mcp_jsonrpc_post(
                     client,
-                    "POST",
                     srv_url,
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-                    headers=headers,
+                    headers,
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                    tenant_id=tenant_id,
+                    srv=srv,
                 )
                 if resp.status_code >= 400:
                     continue
@@ -562,31 +1111,27 @@ async def call_remote_mcp_tool(
     author: str,
 ) -> str:
     """Invoke a remote MCP server tool via Streamable HTTP JSON-RPC with tamper-evident audit logging."""
-    import json
     from audit import record_audit_event
 
-    tok = get_connector_token_decrypted(f"mcp:{server_name}", tenant_id=tenant_id)
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-    if tok and tok.get("accessToken"):
-        headers["Authorization"] = f"Bearer {tok['accessToken']}"
+    srv = _lookup_remote_mcp_server(tenant_id, server_name)
+    auth_mode = str((srv or {}).get("auth_mode") or "oauth2")
+    headers = _build_remote_mcp_headers(tenant_id, server_name, auth_mode)
 
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
-            resp = await _safe_mcp_request(
+            resp = await _mcp_jsonrpc_post(
                 client,
-                "POST",
                 server_url,
-                json={
+                headers,
+                {
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
                     "params": {"name": tool_name, "arguments": arguments or {}},
                 },
-                headers=headers,
+                tenant_id=tenant_id,
+                srv=srv,
             )
     except Exception as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)

@@ -227,6 +227,47 @@ def list_upcoming_events() -> str:
 
 
 @ops_mcp.tool(annotations=_READ_ONLY_ANNOT)
+def list_available_connectors() -> str:
+    """List connected and available MCP connectors, native OAuth integrations, and catalog presets."""
+    from db import is_postgres_enabled, list_connector_tokens
+    from mcp_oauth_client import get_remote_mcp_catalog, list_remote_mcp_servers
+
+    tenant_id = get_active_tenant_id()
+    state = store.load()
+    vault_tokens = list_connector_tokens(tenant_id) if is_postgres_enabled() else {}
+    native = [
+        {
+            "provider": c["provider"],
+            "displayName": c.get("displayName") or c["provider"],
+            "connected": c["provider"] in vault_tokens or c.get("status") == "connected",
+        }
+        for c in state.get("connectors", [])
+    ]
+    remotes = [
+        {
+            "name": s["name"],
+            "url": s["url"],
+            "authMode": s.get("authMode") or s.get("auth_mode") or "oauth2",
+            "enabled": s.get("enabled", True) is not False,
+            "connected": bool(s.get("connected")),
+        }
+        for s in list_remote_mcp_servers(tenant_id)
+    ]
+    catalog = get_remote_mcp_catalog(tenant_id)
+    return json.dumps(
+        {
+            "native_connectors": native,
+            "registered_remote_mcp": remotes,
+            "catalog": catalog,
+            "custom_mcp_supported": True,
+            "custom_mcp_auth_modes": ["oauth2", "bearer", "headers", "none"],
+            "how_to_connect": "Open Connected Apps & MCP in the GlassReef UI or run /mcp-connect <name> <url>.",
+        },
+        indent=2,
+    )
+
+
+@ops_mcp.tool(annotations=_READ_ONLY_ANNOT)
 def memory_search(query: str, profile_name: str = "reef", limit: int = 6) -> str:
     """Hybrid pgvector + full-text search over 3-tier shared Postgres memory (facts, logbook, lessons)."""
     hits = search_memories(

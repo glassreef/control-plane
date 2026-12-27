@@ -397,6 +397,42 @@ def _exec_kanban_tool(name: str, args: dict[str, Any], author: str) -> str:
     if name == "list_upcoming_events":
         return json.dumps({"events": state.get("events", [])})
 
+    if name == "list_available_connectors":
+        from db import is_postgres_enabled, list_connector_tokens
+        from mcp_oauth_client import get_remote_mcp_catalog, list_remote_mcp_servers
+
+        eff_tenant = get_active_tenant_id()
+        vault_tokens = list_connector_tokens(eff_tenant) if is_postgres_enabled() else {}
+        native = [
+            {
+                "provider": c["provider"],
+                "displayName": c.get("displayName") or c["provider"],
+                "connected": c["provider"] in vault_tokens or c.get("status") == "connected",
+            }
+            for c in state.get("connectors", [])
+        ]
+        remotes = [
+            {
+                "name": s["name"],
+                "url": s["url"],
+                "authMode": s.get("authMode") or s.get("auth_mode") or "oauth2",
+                "enabled": s.get("enabled", True) is not False,
+                "connected": bool(s.get("connected")),
+            }
+            for s in list_remote_mcp_servers(eff_tenant)
+        ]
+        catalog = get_remote_mcp_catalog(eff_tenant)
+        return json.dumps(
+            {
+                "native_connectors": native,
+                "registered_remote_mcp": remotes,
+                "catalog": catalog,
+                "custom_mcp_supported": True,
+                "custom_mcp_auth_modes": ["oauth2", "bearer", "headers", "none"],
+                "how_to_connect": "Open Connected Apps & MCP in the GlassReef UI or run /mcp-connect <name> <url>.",
+            }
+        )
+
     if name == "send_team_update":
         raw_target = str(args.get("room_id") or args.get("channel") or "war-room").strip().lstrip("#").lower()
         msg = str(args.get("message") or "").strip()
@@ -708,6 +744,14 @@ TOOL_DECLARATIONS = [
             genai_types.FunctionDeclaration(
                 name="list_upcoming_events",
                 description="List upcoming team calendar events.",
+                parameters=genai_types.Schema(type=genai_types.Type.OBJECT, properties={}),
+            ),
+            genai_types.FunctionDeclaration(
+                name="list_available_connectors",
+                description=(
+                    "Inspect currently connected native OAuth apps and Remote MCP servers, plus the full curated "
+                    "GlassReef MCP connector catalog (including unconnected integrations and supported custom MCP auth modes)."
+                ),
                 parameters=genai_types.Schema(type=genai_types.Type.OBJECT, properties={}),
             ),
             genai_types.FunctionDeclaration(

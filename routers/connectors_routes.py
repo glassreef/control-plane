@@ -20,11 +20,15 @@ from db import (
 from mcp_oauth_client import (
     UnsafeRemoteMcpUrlError,
     complete_remote_mcp_oauth,
+    delete_remote_mcp_server,
     discover_mcp_oauth_metadata,
     discover_remote_mcp_tools,
+    get_remote_mcp_catalog,
     list_remote_mcp_servers,
     register_remote_mcp_server,
     start_remote_mcp_oauth,
+    test_remote_mcp_server,
+    update_remote_mcp_server,
 )
 from oauth_providers import (
     complete_live_provider_oauth,
@@ -219,6 +223,12 @@ async def api_oauth_provider_callback(
 # --- Remote MCP Servers with RFC 9728 / 8414 / 7591 OAuth 2.1 Browser Flow ---
 
 
+@router.get("/api/mcp/catalog")
+async def api_mcp_catalog(request: Request):
+    tenant_id = _request_tenant_id(request)
+    return {"tenantId": tenant_id, "catalog": get_remote_mcp_catalog(tenant_id)}
+
+
 @router.get("/api/mcp/remote")
 async def api_list_remote_mcp(request: Request):
     tenant_id = _request_tenant_id(request)
@@ -232,6 +242,18 @@ async def api_list_remote_mcp_tools(request: Request):
     return {"tenantId": tenant_id, "count": len(tools), "tools": tools}
 
 
+def _format_remote_mcp_error(exc: Exception) -> str:
+    msg = str(exc)
+    if isinstance(exc, UnsafeRemoteMcpUrlError) and (
+        "internal" in msg.lower() or "private" in msg.lower() or "non-public" in msg.lower()
+    ):
+        return (
+            f"{msg}. For self-hosted or cluster-local MCP servers, add the host to "
+            "GLASSREEF_REMOTE_MCP_ALLOWED_HOSTS on the Control Plane."
+        )
+    return msg
+
+
 @router.post("/api/mcp/remote")
 async def api_register_remote_mcp(request: Request):
     _require_tenant_admin(request)
@@ -241,17 +263,85 @@ async def api_register_remote_mcp(request: Request):
     url = str(body.get("url") or "").strip()
     if not name or not url:
         raise HTTPException(status_code=400, detail="name and url are required")
+    auth_mode = str(body.get("authMode") or body.get("auth_mode") or "oauth2").strip().lower()
+    bearer_token = str(body.get("bearerToken") or body.get("bearer_token") or body.get("apiKey") or "").strip()
+    custom_headers = body.get("customHeaders") if "customHeaders" in body else body.get("custom_headers")
+    enabled = body.get("enabled", True) is not False
     try:
         entry = register_remote_mcp_server(
             tenant_id=tenant_id,
             name=name,
             url=url,
             client_id=str(body.get("clientId") or body.get("client_id") or "").strip(),
+            auth_mode=auth_mode,
+            bearer_token=bearer_token,
+            custom_headers=custom_headers,
+            enabled=enabled,
         )
-        meta = await discover_mcp_oauth_metadata(entry["url"])
+        meta: dict[str, Any] | None = None
+        if entry.get("auth_mode") == "oauth2":
+            meta = await discover_mcp_oauth_metadata(entry["url"])
     except (UnsafeRemoteMcpUrlError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=_format_remote_mcp_error(exc)) from exc
     return {"ok": True, "server": entry, "oauthDiscovery": meta}
+
+
+@router.patch("/api/mcp/remote/{server_name}")
+async def api_update_remote_mcp(server_name: str, request: Request):
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    body = await request.json()
+    try:
+        updated = update_remote_mcp_server(
+            tenant_id=tenant_id,
+            server_name=server_name,
+            url=str(body["url"]).strip() if "url" in body and body["url"] is not None else None,
+            client_id=(
+                str(body.get("clientId") if "clientId" in body else body.get("client_id") or "")
+                if ("clientId" in body or "client_id" in body)
+                else None
+            ),
+            auth_mode=(
+                str(body.get("authMode") or body.get("auth_mode"))
+                if ("authMode" in body or "auth_mode" in body)
+                else None
+            ),
+            bearer_token=(
+                str(body.get("bearerToken") or body.get("bearer_token") or body.get("apiKey") or "")
+                if ("bearerToken" in body or "bearer_token" in body or "apiKey" in body)
+                else None
+            ),
+            custom_headers=(
+                body.get("customHeaders") if "customHeaders" in body else body.get("custom_headers")
+                if ("customHeaders" in body or "custom_headers" in body)
+                else None
+            ),
+            enabled=bool(body["enabled"]) if "enabled" in body and body["enabled"] is not None else None,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (UnsafeRemoteMcpUrlError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=_format_remote_mcp_error(exc)) from exc
+    return {"ok": True, "server": updated}
+
+
+@router.delete("/api/mcp/remote/{server_name}")
+async def api_delete_remote_mcp(server_name: str, request: Request):
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    deleted = delete_remote_mcp_server(tenant_id=tenant_id, server_name=server_name)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Remote MCP server '{server_name}' not found")
+    return {"ok": True, "deleted": True, "server": server_name, "tenantId": tenant_id}
+
+
+@router.post("/api/mcp/remote/{server_name}/test")
+async def api_test_remote_mcp(server_name: str, request: Request):
+    tenant_id = _request_tenant_id(request)
+    try:
+        return await test_remote_mcp_server(tenant_id=tenant_id, server_name=server_name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/api/mcp/remote/{server_name}/oauth/start")
