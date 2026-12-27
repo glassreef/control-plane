@@ -64,6 +64,16 @@ def test_r6_mutating_remote_mcp_tools_require_approval_by_default():
     assert eng.is_tool_approval_required(profile, "mcp__github__delete_branch") is True
     assert eng.is_tool_approval_required(profile, "mcp_linear_list_issues") is False
     assert eng.is_tool_approval_required(profile, "mcp__notion__get_page") is False
+    # Redundant server-prefixed Notion read-only tools & Sentry whoami must not prompt for write approval
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_search") is False
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_fetch") is False
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_list_pages") is False
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_query_data_sources") is False
+    assert eng.is_tool_approval_required(profile, "mcp_sentry_whoami") is False
+    # Mutating Notion tools must still require human approval
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_create_pages") is True
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_update_page") is True
+    assert eng.is_tool_approval_required(profile, "mcp_notion_notion_delete_pages") is True
     # Explicit profile override is still respected
     custom = {"name": "reef", "approval_required_tools": ["create_cron_job"]}
     assert eng.is_tool_approval_required(custom, "mcp_linear_create_issue") is False

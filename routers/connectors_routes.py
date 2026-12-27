@@ -36,11 +36,33 @@ from routers.deps import (
     request_tenant_id as _request_tenant_id,
     require_tenant_admin as _require_tenant_admin,
     resolve_public_base as _resolve_public_base,
+    resolve_web_public_url as _resolve_web_public_url,
 )
 from state_store import store
 from vault import is_managed_vault_key
 
 router = APIRouter()
+
+
+def _resolve_oauth_return_url(body: dict[str, Any]) -> str:
+    raw = str(body.get("returnUrl") or body.get("return_url") or "").strip()
+    if raw:
+        return raw
+    web_base = _resolve_web_public_url()
+    return f"{web_base}/" if web_base else "/"
+
+
+def _resolve_callback_redirect(raw_return: Any) -> str | None:
+    ret = str(raw_return or "").strip()
+    if ret.startswith("http://") or ret.startswith("https://"):
+        return ret
+    if ret.startswith("/") and not ret.startswith("//"):
+        web_base = _resolve_web_public_url()
+        return f"{web_base}{ret}" if web_base else ret
+    if not ret:
+        web_base = _resolve_web_public_url()
+        return f"{web_base}/" if web_base else "/"
+    return None
 
 @router.get("/api/mcp/servers")
 async def list_mcp_servers(request: Request):
@@ -153,7 +175,7 @@ async def api_connector_oauth_start(provider: str, request: Request):
         body = await request.json()
     except Exception:
         pass
-    return_url = body.get("returnUrl") or "/"
+    return_url = _resolve_oauth_return_url(body)
     callback_url = f"{_resolve_public_base(request)}/oauth/callback/{provider}"
     live = start_live_provider_oauth(
         provider=provider,
@@ -188,8 +210,8 @@ async def api_oauth_provider_callback(
     except Exception as exc:
         safe_exc = html.escape(str(exc), quote=True)
         return HTMLResponse(f"<h3>OAuth callback error ({safe_provider})</h3><p>{safe_exc}</p>", status_code=400)
-    ret = str(res.get("returnUrl") or "/").strip()
-    if ret.startswith("http://") or ret.startswith("https://") or (ret.startswith("/") and not ret.startswith("//")):
+    ret = _resolve_callback_redirect(res.get("returnUrl"))
+    if ret:
         return RedirectResponse(url=ret, status_code=302)
     return HTMLResponse(f"<h3>Connected {safe_provider}</h3><p>Encrypted token saved to GlassReef Vault. You can close this tab.</p>")
 
@@ -247,7 +269,7 @@ async def api_remote_mcp_oauth_start(server_name: str, request: Request):
             tenant_id=tenant_id,
             server_name=server_name,
             callback_url=callback_url,
-            return_url=str(body.get("returnUrl") or "/"),
+            return_url=_resolve_oauth_return_url(body),
             client_id_override=str(body.get("clientId") or body.get("client_id") or ""),
         )
     except ValueError as exc:
@@ -270,8 +292,8 @@ async def api_remote_mcp_oauth_callback(
     except Exception as exc:
         safe_exc = html.escape(str(exc), quote=True)
         return HTMLResponse(f"<h3>MCP OAuth callback error ({safe_server})</h3><p>{safe_exc}</p>", status_code=400)
-    ret = str(res.get("returnUrl") or "/").strip()
-    if ret.startswith("http://") or ret.startswith("https://") or (ret.startswith("/") and not ret.startswith("//")):
+    ret = _resolve_callback_redirect(res.get("returnUrl"))
+    if ret:
         return RedirectResponse(url=ret, status_code=302)
     return HTMLResponse(f"<h3>Connected MCP server {safe_server}</h3><p>Encrypted token saved to GlassReef Vault. You can close this tab.</p>")
 

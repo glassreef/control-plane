@@ -973,7 +973,25 @@ def is_tool_allowed_for_profile(
 
 ALWAYS_APPROVAL_TOOLS = frozenset({"request_human_approval", "create_cron_job", "create_profile"})
 DEFAULT_APPROVAL_REQUIRED_TOOLS = ["create_cron_job", "create_profile"]
-_READ_ONLY_REMOTE_MCP_PREFIXES = ("list_", "get_", "search_", "read_", "describe_", "fetch_", "find_", "query_")
+_READ_ONLY_REMOTE_MCP_PREFIXES = (
+    "list_",
+    "get_",
+    "search_",
+    "read_",
+    "describe_",
+    "fetch_",
+    "find_",
+    "query_",
+    "view_",
+    "show_",
+    "inspect_",
+    "check_",
+    "lookup_",
+    "memory_search",
+    "whoami",
+)
+_READ_ONLY_REMOTE_MCP_EXACT = frozenset({"search", "fetch", "list", "get", "read", "query", "find", "whoami"})
+_MAX_CHAT_TOOL_STEPS = 8
 
 
 def resolve_profile_approval_tools(profile: dict[str, Any]) -> list[str]:
@@ -988,13 +1006,20 @@ def _is_mutating_remote_mcp_tool(tool_name: str) -> bool:
     low = (tool_name or "").strip().lower()
     if low.startswith("mcp__"):
         parts = low.split("__", 2)
+        server = parts[1] if len(parts) == 3 else ""
         inner = parts[2] if len(parts) == 3 else low
-        return not inner.startswith(_READ_ONLY_REMOTE_MCP_PREFIXES)
-    if low.startswith("mcp_"):
+    elif low.startswith("mcp_"):
         parts = low.split("_", 2)
+        server = parts[1] if len(parts) == 3 else ""
         inner = parts[2] if len(parts) == 3 else low
-        return not inner.startswith(_READ_ONLY_REMOTE_MCP_PREFIXES)
-    return False
+    else:
+        return False
+    # Strip redundant server-name prefix (e.g., `mcp_notion_notion_search` -> `search`).
+    if server and inner.startswith(f"{server}_"):
+        inner = inner[len(server) + 1 :]
+    if inner in _READ_ONLY_REMOTE_MCP_EXACT or inner.startswith(_READ_ONLY_REMOTE_MCP_PREFIXES):
+        return False
+    return True
 
 
 def is_tool_approval_required(profile: dict[str, Any], tool_name: str) -> bool:
@@ -1158,8 +1183,9 @@ async def run_fast_langgraph_chat(
                 new_contents.append({"role": "model", "parts": model_parts})
             return {
                 "contents": new_contents,
-                "pending_tool_calls": fn_calls,
-                "final_text": accumulated,
+                "pending_calls": fn_calls,
+                "final_text": accumulated or gstate["final_text"],
+                "step_count": gstate["step_count"] + 1,
             }
 
         assert client is not None
@@ -1430,17 +1456,120 @@ async def run_fast_langgraph_chat(
         new_contents = list(gstate["contents"]) + [{"role": "user", "parts": response_parts}]
         return {"contents": new_contents, "pending_calls": []}
 
+    async def synthesize_node(gstate: ChatGraphState) -> dict[str, Any]:
+        """Force a final tool-free answer if max tool steps were reached with no text yet."""
+        synth_contents = list(gstate["contents"])
+        if gstate["pending_calls"]:
+            limit_parts = [
+                {
+                    "function_response": {
+                        "name": c["name"],
+                        "response": {
+                            "result": (
+                                "Tool call limit reached for this turn. "
+                                "Do not call any more tools; summarize what you have gathered so far and answer the user directly."
+                            )
+                        },
+                    }
+                }
+                for c in gstate["pending_calls"]
+            ]
+            synth_contents.append({"role": "user", "parts": limit_parts})
+        else:
+            synth_contents.append(
+                {
+                    "role": "user",
+                    "parts": [{"text": "Please provide a clear final answer summarizing what you found."}],
+                }
+            )
+
+        if use_openai_compat:
+            async def _on_delta(delta: str) -> None:
+                await emit_event("message.delta", {"delta": delta, "text": delta})
+
+            accumulated, _, model_parts = await stream_openai_compatible_chat(
+                model=gstate["model_name"],
+                system_prompt=gstate["system_prompt"],
+                contents=synth_contents,
+                profile_tools=None,
+                on_text_delta=_on_delta,
+                temperature=0.3,
+            )
+            if model_parts:
+                synth_contents.append({"role": "model", "parts": model_parts})
+            return {
+                "contents": synth_contents,
+                "pending_calls": [],
+                "final_text": accumulated or gstate["final_text"],
+                "step_count": gstate["step_count"] + 1,
+            }
+
+        assert client is not None
+        cfg = genai_types.GenerateContentConfig(
+            system_instruction=gstate["system_prompt"],
+            tools=None,
+            temperature=0.3,
+        )
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+        def _synth_worker() -> None:
+            try:
+                stream = client.models.generate_content_stream(
+                    model=gstate["model_name"],
+                    contents=_contents_to_genai(synth_contents),
+                    config=cfg,
+                )
+                for chunk in stream:
+                    loop.call_soon_threadsafe(q.put_nowait, ("chunk", chunk))
+                loop.call_soon_threadsafe(q.put_nowait, ("done", None))
+            except Exception as exc:
+                loop.call_soon_threadsafe(q.put_nowait, ("err", exc))
+
+        worker_task = asyncio.create_task(asyncio.to_thread(_synth_worker))
+        accumulated = ""
+        model_parts: list[dict[str, Any]] = []
+        while True:
+            kind, payload = await q.get()
+            if kind == "err":
+                await worker_task
+                raise payload
+            if kind == "done":
+                break
+            candidates = getattr(payload, "candidates", None) or []
+            if not candidates:
+                continue
+            parts = getattr(candidates[0].content, "parts", None) or []
+            for p in parts:
+                if getattr(p, "text", None) and not getattr(p, "thought", False):
+                    accumulated += p.text
+                    model_parts.append(p.model_dump(mode="json", exclude_none=True))
+                    await emit_event("message.delta", {"delta": p.text, "text": p.text})
+        await worker_task
+        if model_parts:
+            synth_contents.append({"role": "model", "parts": model_parts})
+        return {
+            "contents": synth_contents,
+            "pending_calls": [],
+            "final_text": accumulated or gstate["final_text"],
+            "step_count": gstate["step_count"] + 1,
+        }
+
     def should_continue(gstate: ChatGraphState) -> str:
-        if gstate["pending_calls"] and gstate["step_count"] < 5:
+        if gstate["pending_calls"] and gstate["step_count"] < _MAX_CHAT_TOOL_STEPS:
             return "tools"
+        if not (gstate.get("final_text") or "").strip():
+            return "synthesize"
         return END
 
     graph = StateGraph(ChatGraphState)
     graph.add_node("llm", llm_node)
     graph.add_node("tools", tool_node)
+    graph.add_node("synthesize", synthesize_node)
     graph.add_edge(START, "llm")
-    graph.add_conditional_edges("llm", should_continue, {"tools": "tools", END: END})
+    graph.add_conditional_edges("llm", should_continue, {"tools": "tools", "synthesize": "synthesize", END: END})
     graph.add_edge("tools", "llm")
+    graph.add_edge("synthesize", END)
 
     eff_tenant = get_active_tenant_id()
     thread_id = make_thread_id(eff_tenant, session_id)

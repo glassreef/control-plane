@@ -56,6 +56,10 @@ def resolve_public_base(request: Request | WebSocket) -> str:
     return f"{proto}://{host}" if host else ""
 
 
+def resolve_web_public_url() -> str:
+    return (os.getenv("GLASSREEF_WEB_PUBLIC_URL") or "").strip().rstrip("/")
+
+
 def request_tenant_id(request: Request) -> str:
     eff = getattr(request.state, "effective_tenant_id", None)
     if eff:

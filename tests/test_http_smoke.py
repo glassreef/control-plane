@@ -450,6 +450,53 @@ def test_h7_oauth_callback_escapes_xss_and_sandbox_authorize_returns_404(monkeyp
     assert client.get("/api/connectors/sandbox/authorize").status_code == 404
 
 
+def test_remote_mcp_oauth_accepts_snake_case_return_url_and_web_fallback(monkeypatch):
+    client = TestClient(main.app)
+    captured: list[str] = []
+
+    async def fake_start_remote_mcp_oauth(**kwargs):
+        captured.append(kwargs["return_url"])
+        return {"ok": True, "authorizeUrl": "https://mcp.example.com/oauth/authorize"}
+
+    monkeypatch.setattr(connectors_routes, "start_remote_mcp_oauth", fake_start_remote_mcp_oauth)
+    monkeypatch.setenv("GLASSREEF_WEB_PUBLIC_URL", "https://reef.glassreef.app")
+
+    # 1. snake_case `return_url` (sent by cloud-studio-client.ts) must be honored
+    r1 = client.post(
+        "/api/mcp/remote/sentry/oauth/start",
+        json={"return_url": "https://reef.glassreef.app/settings"},
+    )
+    assert r1.status_code == 200
+    assert captured[-1] == "https://reef.glassreef.app/settings"
+
+    # 2. camelCase `returnUrl` continues to work
+    r2 = client.post(
+        "/api/mcp/remote/sentry/oauth/start",
+        json={"returnUrl": "https://reef.glassreef.app/governance"},
+    )
+    assert r2.status_code == 200
+    assert captured[-1] == "https://reef.glassreef.app/governance"
+
+    # 3. Omitted returnUrl defaults to GLASSREEF_WEB_PUBLIC_URL/ instead of API-host `/`
+    r3 = client.post("/api/mcp/remote/sentry/oauth/start", json={})
+    assert r3.status_code == 200
+    assert captured[-1] == "https://reef.glassreef.app/"
+
+    # 4. Callback with relative `/` returnUrl resolves against GLASSREEF_WEB_PUBLIC_URL
+    monkeypatch.setattr(
+        connectors_routes,
+        "complete_remote_mcp_oauth",
+        AsyncMock(return_value={"ok": True, "returnUrl": "/"}),
+    )
+    cb = client.get(
+        "/oauth/callback/mcp/sentry",
+        params={"code": "ok-code", "state": "ok-state"},
+        follow_redirects=False,
+    )
+    assert cb.status_code == 302
+    assert cb.headers["location"] == "https://reef.glassreef.app/"
+
+
 # ---------------------------------------------------------------------------
 # H8: Fernet Keys, Unified MCP_TOKEN, & OIDC Startup Secret Validation
 # ---------------------------------------------------------------------------
