@@ -1719,6 +1719,9 @@ async def kanban_update_task(task_id: str, request: Request, board: str = Query(
     for t in b["tasks"]:
         if t["id"].upper() == task_id.upper():
             previous_status = str(t.get("status") or "").strip().lower()
+            if body.get("human_triaged") is True:
+                _require_tenant_admin(request)
+                t["human_triaged"] = True
             if "status" in body and body["status"] is not None:
                 force_override = bool(body.get("force_override", False))
                 if force_override:

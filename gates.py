@@ -53,7 +53,7 @@ def evaluate_transition(
         return GateResult(allowed=True)
 
     # Moving backwards (e.g. review -> in_progress on QA FAIL, or anything -> backlog) is always allowed
-    order = {"backlog": 0, "in_progress": 1, "review": 2, "done": 3}
+    order = {"triage": -1, "backlog": 0, "ready": 0, "in_progress": 1, "review": 2, "done": 3}
     if order.get(to_status, 0) < order.get(from_status, 0):
         return GateResult(allowed=True)
 
@@ -65,6 +65,17 @@ def evaluate_transition(
     require_qa_pass_for_done = bool(policy.get("require_qa_pass_for_done", mode == "strict_software_factory"))
 
     violations: list[str] = []
+
+    # Deterministic DMZ quarantine gate: external_commons cards cannot leave `triage` without human triage
+    if (
+        from_status == "triage"
+        and to_status != "triage"
+        and str(task.get("source") or "").strip().lower() == "external_commons"
+        and not bool(task.get("human_triaged", False))
+    ):
+        violations.append(
+            "Quarantined `source=external_commons` card cannot leave `triage` without explicit human admin triage (`human_triaged=true`)."
+        )
 
     if to_status == "in_progress":
         if not str(task.get("title", "")).strip():

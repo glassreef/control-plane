@@ -384,3 +384,54 @@ def test_deterministic_inert_flag_and_distribution_transition_invariants():
         human_approval_id="appr-42",
     )
     assert ok_human["authorized"] is True
+
+
+def test_external_commons_triage_exit_blocked_without_human_triage():
+    import gates
+
+    card = {
+        "id": "CMN-AABB11",
+        "title": "[Commons] @alice@partner.social: hello",
+        "body": "Untrusted inbound mention",
+        "status": "triage",
+        "source": "external_commons",
+    }
+    blocked = gates.evaluate_transition(card, "in_progress")
+    assert blocked.allowed is False
+    assert any("human_triaged=true" in v for v in blocked.violations)
+
+    # Once a human admin sets human_triaged=True, moving out of triage to in_progress is allowed
+    card["human_triaged"] = True
+    allowed = gates.evaluate_transition(card, "in_progress")
+    assert allowed.allowed is True
+
+
+def test_untrusted_external_commons_strips_memory_and_mutating_tools():
+    import langgraph_engine
+
+    orchestrator = {"name": "reef", "is_orchestrator": True, "allowed_tools": ["*"], "denied_tools": []}
+    # Normally orchestrator has access to everything
+    assert langgraph_engine.is_tool_allowed_for_profile(orchestrator, "memory_search") is True
+    assert langgraph_engine.is_tool_allowed_for_profile(orchestrator, "move_card") is True
+    assert langgraph_engine.is_tool_allowed_for_profile(orchestrator, "mcp__github__create_issue") is True
+
+    # Under untrusted_source="external_commons", private memory, mutating tools, and remote MCP are deterministically blocked
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "memory_search", untrusted_source="external_commons"
+    ) is False
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "memory_save", untrusted_source="external_commons"
+    ) is False
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "move_card", untrusted_source="external_commons"
+    ) is False
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "mcp__github__create_issue", untrusted_source="external_commons"
+    ) is False
+    # Safe public/approval tools remain allowed
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "load_skill", untrusted_source="external_commons"
+    ) is True
+    assert langgraph_engine.is_tool_allowed_for_profile(
+        orchestrator, "request_human_approval", untrusted_source="external_commons"
+    ) is True
