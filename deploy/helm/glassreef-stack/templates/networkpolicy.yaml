@@ -1,4 +1,5 @@
-{{- if (.Values.networkPolicy.enabled | default true) }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if ne ($np.enabled | toString) "false" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

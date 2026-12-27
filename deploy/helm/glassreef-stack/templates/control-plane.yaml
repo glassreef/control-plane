@@ -44,13 +44,16 @@ spec:
             capabilities:
               drop:
                 - ALL
+          {{- $res := .Values.controlPlane.resources | default dict }}
+          {{- $req := $res.requests | default dict }}
+          {{- $lim := $res.limits | default dict }}
           resources:
             requests:
-              cpu: {{ (.Values.controlPlane.resources.requests.cpu | default "100m") | quote }}
-              memory: {{ (.Values.controlPlane.resources.requests.memory | default "256Mi") | quote }}
+              cpu: {{ ($req.cpu | default "100m") | quote }}
+              memory: {{ ($req.memory | default "256Mi") | quote }}
             limits:
-              cpu: {{ (.Values.controlPlane.resources.limits.cpu | default "1000m") | quote }}
-              memory: {{ (.Values.controlPlane.resources.limits.memory | default "1Gi") | quote }}
+              cpu: {{ ($lim.cpu | default "1000m") | quote }}
+              memory: {{ ($lim.memory | default "1Gi") | quote }}
           ports:
             - containerPort: 8080
           env:
