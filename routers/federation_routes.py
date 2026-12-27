@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import time
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -545,9 +546,10 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
         if room is None:
             room = {
                 "id": room_id,
+                "room_id": room_id,
                 "name": str(payload.get("room_name") or room_id),
                 "federated": True,
-                "members": ["reef"],
+                "members": [{"member_id": "reef", "profile": "reef", "handle": "reef", "display_name": "Chief of Staff"}],
                 "messages": [],
                 "created_at": now,
             }
@@ -557,9 +559,10 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
             room_id,
             {
                 "id": room_id,
+                "room_id": room_id,
                 "name": str(payload.get("room_name") or room_id),
                 "federated": True,
-                "members": ["reef"],
+                "members": [{"member_id": "reef", "profile": "reef", "handle": "reef", "display_name": "Chief of Staff"}],
                 "messages": [],
                 "created_at": now,
             },
@@ -575,9 +578,27 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
     }
     room.setdefault("messages", []).append(msg_obj)
     room_events = state.setdefault("room_events", {})
-    room_events.setdefault(room_id, []).append(
-        {"id": msg_id, "type": "message", "author": sender, "role": "federated_peer", "text": text, "ts": now}
+    ev_list = room_events.setdefault(room_id, [])
+    next_seq = (int(ev_list[-1].get("seq") or 0) if ev_list else 0) + 1
+    now_ms = int(time.time() * 1000)
+    ev_list.append(
+        {
+            "room_id": room_id,
+            "seq": next_seq,
+            "event_id": msg_id,
+            "kind": "agent_message",
+            "actor": {
+                "kind": "agent",
+                "id": peer_key,
+                "profile": peer_key,
+                "display_name": f"{sender} ({peer.get('peer_name') or peer_key})",
+            },
+            "payload": {"thread_id": "main", "text": text, "source": "federated_peer"},
+            "created_at": now_ms,
+        }
     )
+    room["latest_seq"] = next_seq
+    room["updated_at"] = now_ms
     store.save(state, tenant_id=target_tenant)
 
     record_audit_event(

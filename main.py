@@ -2842,7 +2842,7 @@ async def gateway_ws(ws: WebSocket):
                     }
                 )
                 for r in state.get("rooms", []):
-                    if r["room_id"] == room_id:
+                    if isinstance(r, dict) and (r.get("room_id") or r.get("id")) == room_id:
                         r["latest_seq"] = next_seq
                         r["updated_at"] = now
                 store.save(state)
