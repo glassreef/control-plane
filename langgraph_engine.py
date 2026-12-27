@@ -219,6 +219,19 @@ def _exec_kanban_tool(name: str, args: dict[str, Any], author: str) -> str:
         override_assignee = str(args.get("assignee") or "").strip()
         for t in b["tasks"]:
             if t["id"].upper() == card_id.upper():
+                # Same deterministic gates as `move_card`: dispatch is a transition to `ready`,
+                # so it must not release quarantined cards or start unscoped work.
+                gate = evaluate_transition(t, "ready", gate_policy=state.get("gate_policy"))
+                if not gate.allowed:
+                    return json.dumps(
+                        {
+                            "blocked_by_gate": True,
+                            "card_id": t["id"],
+                            "from": t["status"],
+                            "to": "ready",
+                            "violations": list(gate.violations),
+                        }
+                    )
                 if override_assignee:
                     t["assignee"] = override_assignee
                 assignee = str(t.get("assignee") or author).strip() or author

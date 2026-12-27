@@ -269,9 +269,18 @@ def test_matrix_card_is_listed_in_triage_and_quarantine_gate_holds(monkeypatch):
     assert moved.get("blocked_by_gate") is True
     assert any("human_triaged=true" in v for v in moved["violations"])
 
+    # `dispatch_card` is a second route to `ready` and must hit the same quarantine gate
+    for dispatch_args in ({"card_id": card_id}, {"card_id": card_id, "assignee": "builder"}):
+        dispatched = json.loads(langgraph_engine._exec_kanban_tool("dispatch_card", dispatch_args, "chief_of_staff"))
+        assert dispatched.get("blocked_by_gate") is True
+        assert any("human_triaged=true" in v for v in dispatched["violations"])
+        assert "_dispatch" not in dispatched
+        assert "queued_for_dispatch" not in dispatched
+
     state = store.load(tenant_id="reef-default")
     card = next(t for t in state["boards"]["glassreef"]["tasks"] if t["id"] == card_id)
     assert card["status"] == "triage"
+    assert card["assignee"] == "chief_of_staff"
     assert gates.evaluate_transition(card, "ready").allowed is False
 
 
