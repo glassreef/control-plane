@@ -31,6 +31,7 @@ def test_entra_id_federated_issuer_and_rfc8693_act(monkeypatch):
                 "provider_type": "entra",
                 "label": "Contoso Entra ID",
                 "audience": "api://glassreef-api",
+                "tenant_id_override": "contoso-tid",
             }
         ]),
     )
@@ -80,6 +81,7 @@ def test_okta_federated_issuer_with_groups_and_org_id(monkeypatch):
                 "provider_type": "okta",
                 "label": "Acme Okta Workforce",
                 "audience": "glassreef-web",
+                "allowed_tenants": ["acme-corp"],
             }
         ]),
     )

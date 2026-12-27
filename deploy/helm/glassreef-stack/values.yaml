@@ -8,20 +8,21 @@ global:
   # Optional imagePullSecrets for private enterprise registries
   imagePullSecrets: []
 
-# Secret values (in production, pass via --set or ExternalSecrets / existingSecret)
+# Secret values (in production, pass via --set or ExternalSecrets / existingSecret).
+# Any secret left empty is auto-generated once per release (and preserved across upgrades).
 secrets:
   existingSecret: ""
   googleApiKey: ""
-  postgresPassword: "reef-k8s-dev-pass"
-  keycloakAdminPassword: "reef-k8s-admin"
-  mcpToken: "reef-k8s-mcp-token"
-  mcpSigningSecret: "reef-k8s-mcp-signing-secret"
-  schedulerToken: "reef-k8s-scheduler-token"
-  dispatchSecret: "reef-k8s-dispatch-secret"
-  wsTicketSecret: "reef-k8s-ws-secret"
+  postgresPassword: ""
+  keycloakAdminPassword: ""
+  mcpToken: ""
+  mcpSigningSecret: ""
+  schedulerToken: ""
+  dispatchSecret: ""
+  wsTicketSecret: ""
   vaultMasterKey: ""
-  s3AccessKey: "reef-s3-admin"
-  s3SecretKey: "reef-k8s-s3-pass"
+  s3AccessKey: ""
+  s3SecretKey: ""
 
 # 1. PostgreSQL 16 + pgvector (set enabled: false when using external RDS / Azure Postgres / Cloud SQL)
 postgres:
@@ -66,6 +67,13 @@ controlPlane:
   maxConcurrentDispatches: 5
   otelOtlpEndpoint: "http://otel-collector:4318"
   enableGcpCloudTrace: false
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
 
 # 4. AgentGateway Unified Edge (/mcp, /a2a, /v1)
 agentgateway:
@@ -116,3 +124,7 @@ ingress:
     keycloak: ""
     agentgateway: ""
     jaeger: ""
+
+# 11. Kubernetes NetworkPolicy isolation (L4)
+networkPolicy:
+  enabled: true

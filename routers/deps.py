@@ -10,27 +10,76 @@ from typing import Any
 
 from fastapi import HTTPException, Request, WebSocket
 
-from auth import is_oidc_enabled
+from auth import ADMIN_ROLES, AuthContext, is_oidc_enabled
 
 MCP_TOKEN = os.getenv("GLASSREEF_MCP_TOKEN") or secrets.token_urlsafe(24)
 PUBLIC_BASE_URL = (os.getenv("GLASSREEF_PUBLIC_BASE_URL") or os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
 GATEWAY_PUBLIC_URL = (os.getenv("GLASSREEF_GATEWAY_PUBLIC_URL") or "").strip().rstrip("/")
-ADMIN_ROLES = frozenset({"owner", "admin", "reef-admin", "realm-admin", "platform-admin"})
+
+
+def is_human_admin_ctx(auth_ctx: AuthContext | None) -> bool:
+    """Return True iff the principal is a human holding at least one canonical admin role (H2, M4)."""
+    if not is_oidc_enabled():
+        return True
+    if auth_ctx is None:
+        return False
+    if str(getattr(auth_ctx, "actor_type", "human")).strip().lower() != "human":
+        return False
+    caller_roles = {str(r).strip().lower() for r in (getattr(auth_ctx, "roles", ()) or ())}
+    return bool(caller_roles & ADMIN_ROLES)
+
+
+def is_human_ctx(auth_ctx: AuthContext | None) -> bool:
+    """Return True iff the principal is a verified human (rejects agent service accounts and MCP tokens)."""
+    if not is_oidc_enabled():
+        return True
+    if auth_ctx is None:
+        return False
+    return str(getattr(auth_ctx, "actor_type", "human")).strip().lower() == "human"
 
 
 def require_tenant_admin(request: Request) -> None:
-    """Enforce owner/admin RBAC on privileged tenant-mutation routes when OIDC is enabled (H4)."""
+    """Enforce human owner/admin RBAC on privileged tenant-mutation routes when OIDC is enabled (H2, H3, M1, M4)."""
     if not is_oidc_enabled():
         return
     auth_ctx = getattr(request.state, "auth", None)
     if auth_ctx is None:
         raise HTTPException(status_code=401, detail="Authentication required.")
+    if str(getattr(auth_ctx, "actor_type", "human")).strip().lower() != "human":
+        raise HTTPException(
+            status_code=403,
+            detail="Human admin or owner role is required for this operation (agent principals are not permitted).",
+        )
     caller_roles = {str(r).strip().lower() for r in (getattr(auth_ctx, "roles", ()) or ())}
     if not (caller_roles & ADMIN_ROLES):
         raise HTTPException(
             status_code=403,
             detail="Admin or owner role is required for this operation.",
         )
+
+
+def require_human_member(request: Request) -> None:
+    """Require an authenticated human caller (rejecting agent service accounts and MCP tokens, M1)."""
+    if not is_oidc_enabled():
+        return
+    auth_ctx = getattr(request.state, "auth", None)
+    if auth_ctx is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    if str(getattr(auth_ctx, "actor_type", "human")).strip().lower() != "human":
+        raise HTTPException(
+            status_code=403,
+            detail="Human operator authentication is required for this operation.",
+        )
+
+
+def verified_actor_label(request: Request, fallback: str = "user") -> str:
+    """Return a verified actor display label derived from AuthContext when OIDC is enabled (M1)."""
+    auth_ctx = getattr(request.state, "auth", None)
+    if auth_ctx is None:
+        return fallback
+    if str(getattr(auth_ctx, "actor_type", "human")).strip().lower() == "agent":
+        return str(getattr(auth_ctx, "agent_profile", None) or getattr(auth_ctx, "acting_agent", None) or auth_ctx.user_id)
+    return str(getattr(auth_ctx, "email", None) or getattr(auth_ctx, "subject", None) or auth_ctx.user_id or fallback)
 
 
 def now_ms() -> int:
@@ -49,10 +98,24 @@ async def safe_json_body(request: Request) -> dict[str, Any]:
 
 
 def resolve_public_base(request: Request | WebSocket) -> str:
-    if PUBLIC_BASE_URL:
-        return PUBLIC_BASE_URL
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    configured = (
+        os.getenv("GLASSREEF_PUBLIC_BASE_URL")
+        or os.getenv("PUBLIC_BASE_URL")
+        or PUBLIC_BASE_URL
+        or ""
+    ).strip().rstrip("/")
+    if configured:
+        return configured
+    # M6: Never trust attacker-supplied X-Forwarded-Host unless explicitly behind a trusted reverse proxy.
+    trust_proxy = os.getenv("GLASSREEF_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes"}
+    if trust_proxy:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+        return f"{proto}://{host}" if host else ""
+    if is_oidc_enabled():
+        return ""
+    proto = request.url.scheme or "http"
+    host = request.headers.get("host", "")
     return f"{proto}://{host}" if host else ""
 
 

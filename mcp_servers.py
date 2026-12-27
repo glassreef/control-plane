@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 from datetime import datetime, timezone
 from typing import Any
@@ -15,6 +16,44 @@ from gates import evaluate_creation, evaluate_transition
 from routers.deps import now_ms as _now_ms
 from sandbox_jobs import launch_sandbox_job
 from state_store import get_active_sponsor_sub, get_active_tenant_id, store
+
+_ACTIVE_MCP_ACTOR_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar("active_mcp_actor", default=None)
+_ACTIVE_MCP_PROFILE_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar("active_mcp_profile", default=None)
+
+
+def set_active_mcp_caller(actor: str | None, agent_profile: str | None = None) -> tuple[contextvars.Token[str | None], contextvars.Token[str | None]]:
+    return (_ACTIVE_MCP_ACTOR_CTX.set(actor), _ACTIVE_MCP_PROFILE_CTX.set(agent_profile))
+
+
+def reset_active_mcp_caller(tokens: tuple[contextvars.Token[str | None], contextvars.Token[str | None]]) -> None:
+    _ACTIVE_MCP_ACTOR_CTX.reset(tokens[0])
+    _ACTIVE_MCP_PROFILE_CTX.reset(tokens[1])
+
+
+def get_active_mcp_caller() -> tuple[str | None, str | None]:
+    return (_ACTIVE_MCP_ACTOR_CTX.get(), _ACTIVE_MCP_PROFILE_CTX.get())
+
+
+def _enforce_mcp_profile_tool_policy(tool_name: str, state: dict[str, Any]) -> str | None:
+    """Enforce per-profile tool allow/deny policy on mounted MCP servers when an agent profile is bound (M2)."""
+    _, prof_name = get_active_mcp_caller()
+    if not prof_name:
+        return None
+    profile_obj = (state.get("profiles") or {}).get(prof_name)
+    if not isinstance(profile_obj, dict):
+        return None
+    from langgraph_engine import is_tool_allowed_for_profile
+
+    if not is_tool_allowed_for_profile(profile_obj, tool_name):
+        return json.dumps(
+            {
+                "error": "tool_policy_denied",
+                "profile": prof_name,
+                "tool": tool_name,
+                "detail": f"Profile '{prof_name}' is not permitted to invoke '{tool_name}' over MCP.",
+            }
+        )
+    return None
 
 _mcp_card_dispatcher: Any = None
 
@@ -164,28 +203,35 @@ def submit_evidence(
     tests_passed: int = 0,
     touched_paths: list[str] | None = None,
     builder: str = "factory-runner",
+    evidence_uri: str | None = None,
     board: str = "glassreef",
 ) -> str:
     """Attach build & test evidence to a Kanban card so it can pass the deterministic gate into `review`."""
     state = store.load()
+    denied = _enforce_mcp_profile_tool_policy("submit_evidence", state)
+    if denied:
+        return denied
+    mcp_actor, mcp_profile = get_active_mcp_caller()
+    verified_builder = mcp_profile or mcp_actor or builder
     b = state["boards"].get(board) or next(iter(state["boards"].values()))
     for t in b["tasks"]:
         if t["id"].upper() == card_id.upper():
             ev = {
-                "builder": builder,
+                "builder": verified_builder,
                 "summary": summary,
                 "tests_passed": int(tests_passed),
                 "touched_paths": list(touched_paths or []),
                 "ts": datetime.now(timezone.utc).isoformat(),
             }
             t["evidence"] = ev
-            t["evidence_uri"] = f"gcs://reef-evidence/{t['id']}/manifest.json"
+            if evidence_uri and str(evidence_uri).strip():
+                t["evidence_uri"] = str(evidence_uri).strip()
             t.setdefault("comments", []).append(
-                {"author": builder, "body": f"[Evidence] {ev['summary']} (tests_passed={ev['tests_passed']})", "created_at": _now_ms()}
+                {"author": verified_builder, "body": f"[Evidence] {ev['summary']} (tests_passed={ev['tests_passed']})", "created_at": _now_ms()}
             )
             t["updated_at"] = _now_ms()
             store.save(state)
-            return json.dumps({"recorded_evidence": ev, "evidence_uri": t["evidence_uri"]})
+            return json.dumps({"recorded_evidence": ev, "evidence_uri": t.get("evidence_uri")})
     return json.dumps({"error": f"Card '{card_id}' not found"})
 
 
@@ -199,19 +245,32 @@ def submit_qa_verdict(
 ) -> str:
     """Record an independent QA PASS or FAIL verdict on a Kanban card in `review`."""
     state = store.load()
+    denied = _enforce_mcp_profile_tool_policy("submit_qa_verdict", state)
+    if denied:
+        return denied
+    mcp_actor, mcp_profile = get_active_mcp_caller()
+    verified_reviewer = mcp_profile or mcp_actor or reviewer
     b = state["boards"].get(board) or next(iter(state["boards"].values()))
     v = verdict.strip().upper()
     for t in b["tasks"]:
         if t["id"].upper() == card_id.upper():
+            existing_builder = str((t.get("evidence") or {}).get("builder") or "").strip()
+            if existing_builder and verified_reviewer == existing_builder:
+                return json.dumps(
+                    {
+                        "error": "role_separation_violation",
+                        "detail": f"Builder '{existing_builder}' cannot record its own QA verdict.",
+                    }
+                )
             qa = {
-                "reviewer": reviewer,
+                "reviewer": verified_reviewer,
                 "verdict": v,
                 "findings": findings,
                 "ts": datetime.now(timezone.utc).isoformat(),
             }
             t["qa_verdict"] = qa
             t.setdefault("comments", []).append(
-                {"author": reviewer, "body": f"[QA {v}] {findings}", "created_at": _now_ms()}
+                {"author": verified_reviewer, "body": f"[QA {v}] {findings}", "created_at": _now_ms()}
             )
             t["updated_at"] = _now_ms()
             store.save(state)

@@ -552,8 +552,10 @@ def test_h8_unified_mcp_token_and_oidc_startup_secret_validation(monkeypatch, tm
         profile_name="reef",
     )
     assert minted["token"]
-    assert dispatch_queue._dispatch_secret() == valid_key.encode("utf-8")
-    assert main._ws_ticket_secret() == valid_key.encode("utf-8")
+    # M8: Derived purpose keys are non-empty, domain-separated from each other, and distinct from the raw vault master key.
+    assert dispatch_queue._dispatch_secret() != valid_key.encode("utf-8")
+    assert main._ws_ticket_secret() != valid_key.encode("utf-8")
+    assert dispatch_queue._dispatch_secret() != main._ws_ticket_secret()
 
     # Valid 44-char Fernet key via GLASSREEF_VAULT_MASTER_KEY_FILE also succeeds
     monkeypatch.delenv("GLASSREEF_VAULT_MASTER_KEY", raising=False)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 import time
 from typing import Any, Awaitable, Callable
@@ -137,6 +138,13 @@ async def api_get_federation_peer_agents(peer_id: str, request: Request):
     if not card_url:
         return {"ok": True, "peer_id": peer["peer_id"], "peer_name": peer["peer_name"], "agents": [], "skills": []}
 
+    from mcp_oauth_client import UnsafeRemoteMcpUrlError, validate_remote_mcp_url
+
+    try:
+        card_url = validate_remote_mcp_url(card_url, extra_allowed_hosts_env="GLASSREEF_FEDERATION_ALLOWED_HOSTS")
+    except UnsafeRemoteMcpUrlError as exc:
+        raise HTTPException(status_code=400, detail=f"Blocked unsafe peer agent_card_url: {exc}") from exc
+
     try:
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
             resp = await client.get(card_url)
@@ -225,6 +233,17 @@ async def api_redeem_remote_peering_invite(request: Request):
     peer_url = str(body.get("peer_url") or "").strip().rstrip("/")
     if not token or not peer_tenant_id:
         raise HTTPException(status_code=400, detail="invite_token and peer_tenant_id are required.")
+    if peer_url:
+        from mcp_oauth_client import UnsafeRemoteMcpUrlError, validate_remote_mcp_url
+
+        try:
+            peer_url = validate_remote_mcp_url(
+                peer_url,
+                resolve_dns=False,
+                extra_allowed_hosts_env="GLASSREEF_FEDERATION_ALLOWED_HOSTS",
+            ).rstrip("/")
+        except UnsafeRemoteMcpUrlError as exc:
+            raise HTTPException(status_code=400, detail=f"Blocked unsafe peer_url: {exc}") from exc
     try:
         res = redeem_remote_peering_invite(
             invite_token=token,
@@ -265,8 +284,14 @@ async def api_accept_peering_invite(request: Request):
     local_base_url = _resolve_public_base(request).rstrip("/")
 
     if inviter_url and inviter_url != local_base_url:
+        from mcp_oauth_client import UnsafeRemoteMcpUrlError, validate_remote_mcp_url
+
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            inviter_url = validate_remote_mcp_url(inviter_url, extra_allowed_hosts_env="GLASSREEF_FEDERATION_ALLOWED_HOSTS").rstrip("/")
+        except UnsafeRemoteMcpUrlError as exc:
+            raise HTTPException(status_code=400, detail=f"Blocked unsafe inviter_url: {exc}") from exc
+        try:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
                 resp = await client.post(
                     f"{inviter_url}/api/federation/invites/redeem",
                     json={
@@ -463,7 +488,13 @@ async def api_inbound_signed_webhook(target_tenant: str, route_name: str, reques
         )
         raise HTTPException(status_code=403, detail={"error": "untrusted_webhook_peer"})
 
-    valid, reason = verify_webhook_hmac(str(peer["webhook_secret"]), ts_hdr, raw_body, sig_hdr)
+    valid, reason = verify_webhook_hmac(
+        str(peer["webhook_secret"]),
+        ts_hdr,
+        raw_body,
+        sig_hdr,
+        nonce=request.headers.get("x-webhook-nonce"),
+    )
     if not valid:
         logger.warning(
             "Rejected inbound webhook target_tenant=%s route=%s peer=%s reason=%s",
@@ -498,20 +529,18 @@ async def api_inbound_signed_webhook(target_tenant: str, route_name: str, reques
         metadata={"delivery_id": delivery_id, "bytes": len(raw_body)},
     )
 
-    # M8: Dispatch verified inbound webhook into a real Kanban intake card
+    # H4: Always quarantine inbound peer webhooks in `triage` with `source=peer_webhook` and `human_triaged=False`.
+    # External peers may NEVER choose `ready`, pick an arbitrary privileged assignee, or auto-dispatch an agent.
+    from gates import evaluate_creation
+
     target_state = store.load(tenant_id=target_tenant)
-    board = (
-        target_state.get("boards", {}).get(str(payload.get("board") or ""))
-        or next(iter((target_state.get("boards") or {}).values()), None)
-    )
+    board = next(iter((target_state.get("boards") or {}).values()), None)
     created_card_id: str | None = None
-    board_slug: str | None = None
     dispatched = False
     dispatch_job_id: str | None = None
-    auto_dispatch = bool(payload.get("auto_dispatch")) or route_name.strip().lower() in {"dispatch", "auto", "ready"}
-    assignee = str(payload.get("assignee") or "reef").strip() or "reef"
+    requested_assignee = str(payload.get("assignee") or "").strip()
+    assignee = "reef"
     if board is not None:
-        board_slug = str(board.get("slug") or "glassreef")
         created_card_id = f"WH-{secrets.token_hex(3).upper()}"
         now = _now_ms()
         title = str(payload.get("title") or payload.get("subject") or f"Webhook {route_name} from {peer_tenant}")[:140]
@@ -520,34 +549,32 @@ async def api_inbound_signed_webhook(target_tenant: str, route_name: str, reques
             or payload.get("message")
             or json.dumps(payload, indent=2)[:2000]
         )
-        card_status = "ready" if auto_dispatch else "todo"
-        board.setdefault("tasks", []).append(
-            {
-                "id": created_card_id,
-                "title": title,
-                "body": f"Inbound signed webhook (`{delivery_id}`, route `{route_name}`, peer `{peer_tenant}`, trace `{ev['trace_id']}`):\n\n{body_text}",
-                "status": card_status,
-                "assignee": assignee,
-                "priority": str(payload.get("priority") or "medium"),
-                "comments": [],
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
+        new_task: dict[str, Any] = {
+            "id": created_card_id,
+            "title": title,
+            "body": (
+                f"[UNTRUSTED PEER WEBHOOK — `delivery_id={delivery_id}`, route `{route_name}`, "
+                f"peer `{peer_tenant}`, trace `{ev['trace_id']}`"
+                + (f", requested_assignee `{requested_assignee}`" if requested_assignee else "")
+                + f"]\n\n{body_text}"
+            ),
+            "status": "triage",
+            "source": "peer_webhook",
+            "untrusted": True,
+            "human_triaged": False,
+            "peer_tenant": peer_tenant,
+            "assignee": assignee,
+            "priority": str(payload.get("priority") or "medium"),
+            "comments": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        gate_policy = (target_state.get("active_blueprint") or {}).get("gate_policy")
+        gate = evaluate_creation(new_task, gate_policy=gate_policy)
+        if not gate.allowed:
+            raise HTTPException(status_code=422, detail={"error": "gate_violation", "violations": list(gate.violations)})
+        board.setdefault("tasks", []).append(new_task)
         store.save(target_state, tenant_id=target_tenant)
-        if auto_dispatch and _webhook_dispatch_callback is not None:
-            try:
-                disp = await _webhook_dispatch_callback(
-                    tenant_id=target_tenant,
-                    board_slug=board_slug,
-                    task_id=created_card_id,
-                    assignee=assignee,
-                    sponsor_sub=f"webhook:{peer_tenant}",
-                )
-                dispatched = bool(disp.get("dispatched"))
-                dispatch_job_id = disp.get("dispatch_job_id")
-            except Exception as exc:
-                logger.warning("Failed to dispatch webhook card %s: %s", created_card_id, exc)
 
     return JSONResponse(
         {
@@ -556,6 +583,8 @@ async def api_inbound_signed_webhook(target_tenant: str, route_name: str, reques
             "route": route_name,
             "trace_id": ev["trace_id"],
             "created_card_id": created_card_id,
+            "status": "triage",
+            "quarantined": True,
             "dispatched": dispatched,
             "dispatch_job_id": dispatch_job_id,
         },
@@ -580,9 +609,20 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
     if peer is None:
         raise HTTPException(status_code=403, detail="Peer is not trusted for federated room delivery.")
 
-    ok, reason = verify_webhook_hmac(str(peer.get("webhook_secret") or ""), ts_hdr, raw_body, sig_hdr)
+    ok, reason = verify_webhook_hmac(
+        str(peer.get("webhook_secret") or ""),
+        ts_hdr,
+        raw_body,
+        sig_hdr,
+        nonce=request.headers.get("x-webhook-nonce"),
+    )
     if not ok:
         raise HTTPException(status_code=401, detail=f"Invalid peer signature ({reason}).")
+
+    import re as _re
+
+    if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", room_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid federated room_id format.")
 
     payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     sender = str(payload.get("sender") or peer_key).strip()
@@ -594,13 +634,17 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
     now = _now_ms()
     state = store.load(tenant_id=target_tenant)
     rooms = state.setdefault("rooms", [])
+    max_federated_rooms = max(1, int(os.getenv("GLASSREEF_MAX_FEDERATED_ROOMS", "50")))
     if isinstance(rooms, list):
         room = next((r for r in rooms if isinstance(r, dict) and r.get("id") == room_id), None)
         if room is None:
+            fed_count = sum(1 for r in rooms if isinstance(r, dict) and r.get("federated"))
+            if fed_count >= max_federated_rooms:
+                raise HTTPException(status_code=429, detail="Maximum federated room count reached for tenant.")
             room = {
                 "id": room_id,
                 "room_id": room_id,
-                "name": str(payload.get("room_name") or room_id),
+                "name": str(payload.get("room_name") or room_id)[:120],
                 "federated": True,
                 "members": [{"member_id": "reef", "profile": "reef", "handle": "reef", "display_name": "Chief of Staff"}],
                 "messages": [],
@@ -608,12 +652,16 @@ async def api_federation_room_receive(target_tenant: str, room_id: str, request:
             }
             rooms.append(room)
     else:
+        if room_id not in rooms:
+            fed_count = sum(1 for r in rooms.values() if isinstance(r, dict) and r.get("federated"))
+            if fed_count >= max_federated_rooms:
+                raise HTTPException(status_code=429, detail="Maximum federated room count reached for tenant.")
         room = rooms.setdefault(
             room_id,
             {
                 "id": room_id,
                 "room_id": room_id,
-                "name": str(payload.get("room_name") or room_id),
+                "name": str(payload.get("room_name") or room_id)[:120],
                 "federated": True,
                 "members": [{"member_id": "reef", "profile": "reef", "handle": "reef", "display_name": "Chief of Staff"}],
                 "messages": [],
@@ -695,6 +743,13 @@ async def api_federation_room_send(room_id: str, request: Request):
     if not target_url:
         raise HTTPException(status_code=400, detail="target_url is required for this peer.")
 
+    from mcp_oauth_client import UnsafeRemoteMcpUrlError, validate_remote_mcp_url
+
+    try:
+        target_url = validate_remote_mcp_url(target_url, extra_allowed_hosts_env="GLASSREEF_FEDERATION_ALLOWED_HOSTS").rstrip("/")
+    except UnsafeRemoteMcpUrlError as exc:
+        raise HTTPException(status_code=400, detail=f"Blocked unsafe target_url: {exc}") from exc
+
     local_base = _resolve_public_base(request).rstrip("/")
     my_peer_key = str(body.get("my_peer_key") or "")
     if not my_peer_key and local_base:
@@ -711,7 +766,7 @@ async def api_federation_room_send(room_id: str, request: Request):
     ts_str, sig_str = sign_webhook_payload(str(peer.get("webhook_secret") or ""), payload_bytes)
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             resp = await client.post(
                 f"{target_url}/api/federation/rooms/{target_tenant}/{room_id}/messages",
                 content=payload_bytes,
@@ -720,6 +775,7 @@ async def api_federation_room_send(room_id: str, request: Request):
                     "X-Webhook-Peer": my_peer_key,
                     "X-Webhook-Timestamp": ts_str,
                     "X-Webhook-Signature": sig_str,
+                    "X-Webhook-Nonce": secrets.token_hex(12),
                 },
             )
             resp.raise_for_status()

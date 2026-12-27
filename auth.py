@@ -25,7 +25,9 @@ import jwt
 from fastapi import HTTPException, Request
 
 from db import DEFAULT_TENANT_ID
-from vault import get_vault_master_key
+from vault import derive_purpose_key
+
+ADMIN_ROLES = frozenset({"owner", "admin", "reef-admin", "realm-admin", "platform-admin"})
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,8 @@ class TrustedOidcIssuer:
     tenant_claim: str | None = None
     sponsor_claim: str | None = None
     role_claim: str | None = None
+    is_federated: bool = False
+    allowed_tenants: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,12 @@ def get_trusted_issuers() -> list[TrustedOidcIssuer]:
                     continue
                 ptype = str(item.get("provider_type") or _infer_provider_type(iss)).strip().lower()
                 jwks_uri = str(item.get("jwks_uri") or "").strip() or _default_jwks_uri(iss, ptype)
+                raw_allowed = item.get("allowed_tenants")
+                allowed_tenants: tuple[str, ...] = ()
+                if isinstance(raw_allowed, list):
+                    allowed_tenants = tuple(str(t).strip() for t in raw_allowed if str(t).strip())
+                elif isinstance(raw_allowed, str) and raw_allowed.strip():
+                    allowed_tenants = tuple(t.strip() for t in raw_allowed.split(",") if t.strip())
                 issuers.append(
                     TrustedOidcIssuer(
                         issuer=iss,
@@ -140,6 +150,8 @@ def get_trusted_issuers() -> list[TrustedOidcIssuer]:
                         tenant_claim=(str(item["tenant_claim"]).strip() if item.get("tenant_claim") else None),
                         sponsor_claim=(str(item["sponsor_claim"]).strip() if item.get("sponsor_claim") else None),
                         role_claim=(str(item["role_claim"]).strip() if item.get("role_claim") else None),
+                        is_federated=True,
+                        allowed_tenants=allowed_tenants,
                     )
                 )
     return issuers
@@ -147,6 +159,11 @@ def get_trusted_issuers() -> list[TrustedOidcIssuer]:
 
 def is_oidc_enabled() -> bool:
     return bool(get_trusted_issuers())
+
+
+def is_open_mode_allowed() -> bool:
+    """Explicit opt-in required to run without OIDC authentication (M5)."""
+    return os.getenv("GLASSREEF_ALLOW_OPEN_MODE", "").strip().lower() in {"1", "true", "yes"}
 
 
 def list_identity_providers_public() -> dict[str, Any]:
@@ -372,6 +389,14 @@ def verify_oidc_token(
     )
     email_str = str(email) if email else None
 
+    if matched_cfg and matched_cfg.is_federated:
+        # M3: Federated OIDC issuers must be explicitly bound to a tenant (tenant_id_override or allowed_tenants).
+        if not matched_cfg.tenant_id_override and not matched_cfg.allowed_tenants:
+            raise HTTPException(
+                status_code=403,
+                detail="Federated OIDC issuer is not bound to a tenant (configure tenant_id_override or allowed_tenants).",
+            )
+
     if matched_cfg and matched_cfg.tenant_id_override:
         tenant = matched_cfg.tenant_id_override
     elif matched_cfg and matched_cfg.tenant_claim and claims.get(matched_cfg.tenant_claim):
@@ -392,6 +417,13 @@ def verify_oidc_token(
             )
         else:
             tenant = DEFAULT_TENANT_ID
+
+    if matched_cfg and matched_cfg.is_federated and matched_cfg.allowed_tenants:
+        if tenant not in matched_cfg.allowed_tenants:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Tenant '{tenant}' is not allowed for federated issuer '{matched_cfg.issuer}'.",
+            )
 
     realm_roles = (claims.get("realm_access") or {}).get("roles") or []
     direct_roles = claims.get("roles") or []
@@ -420,8 +452,8 @@ def verify_oidc_token(
     )
     actor_type = "agent" if is_agent_principal else "human"
     if is_agent_principal:
-        # Deterministic invariant: Keycloak agent service accounts can NEVER hold human owner/admin roles.
-        roles = tuple(sorted({*(r for r in roles if r not in {"owner", "admin"}), "agent"}))
+        # Deterministic invariant: Keycloak agent service accounts can NEVER hold any admin role (M4).
+        roles = tuple(sorted({*(r for r in roles if str(r).strip().lower() not in ADMIN_ROLES), "agent"}))
         if not raw_agent_profile and azp.startswith("agent-"):
             raw_agent_profile = azp[len("agent-"):].replace("-", "_")
         if not acting_agent and raw_agent_profile:
@@ -473,13 +505,11 @@ def mint_profile_identity_jwt(
     import secrets
     import time
 
-    secret = os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip() or get_vault_master_key()
-    if not secret:
-        if is_oidc_enabled():
-            raise RuntimeError(
-                "GLASSREEF_PROFILE_JWT_SECRET or GLASSREEF_VAULT_MASTER_KEY is required when OIDC authentication is enabled"
-            )
-        secret = "reef-dev-profile-jwt-secret"
+    secret = derive_purpose_key(
+        "profile_identity_jwt",
+        explicit_env="GLASSREEF_PROFILE_JWT_SECRET",
+        dev_fallback="reef-dev-profile-jwt-secret",
+    )
     now = int(time.time())
     claims = {
         "iss": "reef-control-plane",
@@ -501,41 +531,46 @@ def mint_profile_identity_jwt(
 
 
 def _mcp_token_signing_secret() -> str:
-    # R5: Prefer dedicated control-plane-only signing secret over shared MCP_TOKEN
-    secret = (
-        os.getenv("GLASSREEF_MCP_SIGNING_SECRET", "").strip()
-        or os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip()
-        or get_vault_master_key()
-        or os.getenv("GLASSREEF_MCP_TOKEN", "").strip()
+    # M8: Dedicated MCP signing key or HKDF domain-separated derivation from vault master key.
+    explicit = os.getenv("GLASSREEF_MCP_SIGNING_SECRET", "").strip()
+    if explicit:
+        return explicit
+    import base64
+
+    derived = derive_purpose_key(
+        "mcp_tenant_token",
+        explicit_env="GLASSREEF_MCP_SIGNING_SECRET",
+        dev_fallback="reef-dev-mcp-signing-secret",
     )
-    if not secret:
-        if is_oidc_enabled():
-            raise RuntimeError("GLASSREEF_MCP_SIGNING_SECRET or GLASSREEF_VAULT_MASTER_KEY is required to sign per-tenant MCP tokens")
-        secret = "reef-dev-mcp-signing-secret"
-    return secret
+    return base64.urlsafe_b64encode(derived).decode("ascii")
 
 
 def mint_mcp_tenant_token(
     *,
     tenant_id: str,
     actor: str = "mcp-agent",
+    agent_profile: str | None = None,
     ttl_seconds: int = 3600,
 ) -> str:
-    """Mint an HS256-signed per-tenant MCP Bearer token binding `tenant_id` (H3)."""
+    """Mint an HS256-signed per-tenant MCP Bearer token binding `tenant_id` and `agent_profile` (H3, M2)."""
     import time
 
     clean_tenant = (tenant_id or "").strip()
     if not clean_tenant:
         raise ValueError("tenant_id is required to mint an MCP tenant token")
     now = int(time.time())
-    claims = {
+    clean_actor = (actor or "mcp-agent").strip()
+    clean_profile = (agent_profile or "").strip() or None
+    claims: dict[str, Any] = {
         "iss": "reef-control-plane",
         "aud": "reef-mcp",
-        "sub": (actor or "mcp-agent").strip(),
+        "sub": clean_actor,
         "tenant_id": clean_tenant,
         "iat": now,
         "exp": now + max(60, int(ttl_seconds)),
     }
+    if clean_profile:
+        claims["agent_profile"] = clean_profile
     return str(jwt.encode(claims, _mcp_token_signing_secret(), algorithm="HS256"))
 
 
@@ -560,6 +595,7 @@ def verify_mcp_tenant_token(token: str) -> dict[str, Any] | None:
     return {
         "tenant_id": tid,
         "actor": str(claims.get("sub") or "mcp-agent"),
+        "agent_profile": (str(claims.get("agent_profile") or "").strip() or None),
         "exp": claims.get("exp"),
     }
 

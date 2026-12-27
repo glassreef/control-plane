@@ -206,7 +206,14 @@ async def verify_sandbox_run_for_card(
                     continue
                 for t in b.get("tasks", []):
                     if t.get("id") == task_id:
-                        t["qa_verdict"] = "PASS"
+                        t["qa_verdict"] = {
+                            "reviewer": "factory-qa",
+                            "verdict": "PASS",
+                            "findings": f"Sandbox run `{run_id}` verified (`{verdict['digest'][:24]}...`, `{verdict['duration_ms']}ms`).",
+                            "digest": verdict["digest"],
+                            "run_id": run_id,
+                            "ts": datetime.now(timezone.utc).isoformat(),
+                        }
                         t["qa_evidence_digest"] = verdict["digest"]
                         t.setdefault("comments", []).append(
                             {

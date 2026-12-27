@@ -108,15 +108,16 @@ def evaluate_transition(
 
     violations: list[str] = []
 
-    # Deterministic DMZ quarantine gate: external_commons cards cannot leave `triage` without human triage
+    # Deterministic DMZ quarantine gate: external_commons and peer_webhook cards cannot leave `triage` without human triage (H4)
+    source_tag = str(task.get("source") or "").strip().lower()
     if (
         from_status == "triage"
         and to_status != "triage"
-        and str(task.get("source") or "").strip().lower() == "external_commons"
+        and source_tag in {"external_commons", "peer_webhook"}
         and not bool(task.get("human_triaged", False))
     ):
         violations.append(
-            "Quarantined `source=external_commons` card cannot leave `triage` without explicit human admin triage (`human_triaged=true`)."
+            f"Quarantined `source={source_tag}` card cannot leave `triage` without explicit human admin triage (`human_triaged=true`)."
         )
 
     if to_status in START_STATUSES:

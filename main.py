@@ -152,9 +152,12 @@ from routers.commons_routes import router as commons_router
 from routers.connectors_routes import router as connectors_router
 from routers.deps import (
     MCP_TOKEN,
+    is_human_admin_ctx as _is_human_admin_ctx,
+    is_human_ctx as _is_human_ctx,
     request_tenant_id as _request_tenant_id,
     require_tenant_admin as _require_tenant_admin,
     safe_json_body as _safe_json_body,
+    verified_actor_label as _verified_actor_label,
 )
 from routers.federation_routes import register_webhook_dispatcher, router as federation_router
 from routers.matrix_routes import router as matrix_router
@@ -164,7 +167,37 @@ from mcp.server.transport_security import TransportSecuritySettings
 # ---------------------------------------------------------------------------
 # 2. FastAPI App + Lifespan + MCP Mounting
 # ---------------------------------------------------------------------------
-_transport_sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+def _build_mcp_transport_security() -> TransportSecuritySettings:
+    """Enable DNS-rebinding protection on MCP mounts with configured + internal hosts (M5)."""
+    import urllib.parse as _up
+
+    allowed: list[str] = [
+        "127.0.0.1:*",
+        "localhost:*",
+        "[::1]:*",
+        "testserver",
+        "testserver:*",
+        "control-plane",
+        "control-plane:*",
+    ]
+    for env_key in ("GLASSREEF_PUBLIC_BASE_URL", "PUBLIC_BASE_URL"):
+        raw = os.getenv(env_key, "").strip()
+        if raw:
+            p = _up.urlsplit(raw)
+            if p.netloc:
+                allowed.append(p.netloc)
+            if p.hostname:
+                allowed.append(f"{p.hostname}:*")
+    extra = os.getenv("GLASSREEF_ALLOWED_HOSTS", "").strip()
+    if extra:
+        allowed.extend(h.strip() for h in extra.split(",") if h.strip())
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys(allowed)),
+    )
+
+
+_transport_sec = _build_mcp_transport_security()
 _kanban_app = kanban_mcp.streamable_http_app(
     streamable_http_path="/mcp",
     stateless_http=True,
@@ -212,6 +245,8 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
                     tenant_id=verified_mcp["tenant_id"],
                     roles=("mcp_agent",),
                     authenticated=True,
+                    actor_type="agent",
+                    agent_profile=verified_mcp.get("agent_profile"),
                 )
             elif (
                 raw_tok
@@ -233,6 +268,7 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
                     tenant_id=static_tenant,
                     roles=("mcp_agent",),
                     authenticated=True,
+                    actor_type="agent",
                 )
             else:
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -275,9 +311,19 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
         ctx_tok = set_active_tenant_id(resolved_tenant)
         sponsor_val = (getattr(auth_ctx, "email", None) or getattr(auth_ctx, "subject", None)) if auth_ctx is not None else None
         sponsor_tok = set_active_sponsor_sub(sponsor_val)
+        mcp_tokens = None
+        if any(path.startswith(p) for p in ("/kanban/", "/ops/", "/skills/", "/cron/", "/profiles/")) and auth_ctx is not None:
+            from mcp_servers import set_active_mcp_caller
+
+            mcp_actor_name = str(auth_ctx.user_id).removeprefix("mcp:")
+            mcp_tokens = set_active_mcp_caller(mcp_actor_name, getattr(auth_ctx, "agent_profile", None))
         try:
             response = await call_next(request)
         finally:
+            if mcp_tokens is not None:
+                from mcp_servers import reset_active_mcp_caller
+
+                reset_active_mcp_caller(mcp_tokens)
             from state_store import _ACTIVE_SPONSOR_CTX, _ACTIVE_TENANT_CTX
             _ACTIVE_SPONSOR_CTX.reset(sponsor_tok)
             _ACTIVE_TENANT_CTX.reset(ctx_tok)
@@ -285,10 +331,64 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
         return response
 
 
+_KNOWN_DEFAULT_SECRET_PREFIXES = (
+    "reef-k8s-",
+    "reef-dev-",
+    "reef-local-",
+)
+_KNOWN_DEFAULT_SECRETS = frozenset(
+    {
+        "dev-placeholder",
+        "change-me",
+        "changeme",
+        "secret",
+        "password",
+        "reef-s3-admin",
+        "reef-dev-ticket",
+        "reef-dev-dispatch-secret-change-me",
+        "reef-dev-profile-jwt-secret",
+        "reef-dev-mcp-signing-secret",
+    }
+)
+
+
+def _is_known_default_secret(value: str) -> bool:
+    low = (value or "").strip().lower()
+    if not low:
+        return False
+    if low in _KNOWN_DEFAULT_SECRETS:
+        return True
+    return any(low.startswith(p) for p in _KNOWN_DEFAULT_SECRET_PREFIXES)
+
+
 def validate_startup_secrets() -> None:
+    from auth import is_open_mode_allowed
+
     validate_vault_key()
     if not is_oidc_enabled():
+        if not is_open_mode_allowed():
+            raise RuntimeError(
+                "No OIDC issuer is configured (GLASSREEF_OIDC_ISSUER / GLASSREEF_OIDC_FEDERATED_ISSUERS). "
+                "Refusing to start in open unauthenticated mode unless GLASSREEF_ALLOW_OPEN_MODE=true is explicitly set."
+            )
         return
+    allow_dev_defaults = os.getenv("GLASSREEF_ALLOW_DEV_DEFAULTS", "").strip().lower() in {"1", "true", "yes"}
+    if not allow_dev_defaults:
+        for env_name in (
+            "GLASSREEF_MCP_TOKEN",
+            "GLASSREEF_MCP_SIGNING_SECRET",
+            "GLASSREEF_PROFILE_JWT_SECRET",
+            "GLASSREEF_DISPATCH_SECRET",
+            "WS_TICKET_SECRET",
+            "GLASSREEF_SCHEDULER_TOKEN",
+            "GLASSREEF_VAULT_MASTER_KEY",
+        ):
+            val = os.getenv(env_name, "").strip()
+            if val and _is_known_default_secret(val):
+                raise RuntimeError(
+                    f"{env_name} is set to a known default/placeholder value; "
+                    "generate a unique secret (or set GLASSREEF_ALLOW_DEV_DEFAULTS=true for local dev only)."
+                )
     vault_key = get_vault_master_key()
     if not (os.getenv("GLASSREEF_PROFILE_JWT_SECRET", "").strip() or vault_key):
         raise RuntimeError(
@@ -452,56 +552,71 @@ async def api_status():
 
 @app.get("/api/health")
 async def api_health():
-    return {
+    oidc_on = is_oidc_enabled()
+    base: dict[str, Any] = {
         "ok": True,
         "status": "ok",
         "version": _resolve_app_version(),
-        "commit": _resolve_app_commit(),
-        "runtime": "python-langgraph+managed-agents",
-        "fast_model": FAST_MODEL,
-        "sandbox_agent": MANAGED_AGENT_ID,
-        "storage_backend": "neon-postgres-rls+pgvector" if is_postgres_enabled() else "gcs",
         "postgres_rls": is_postgres_enabled(),
         "pgvector": is_postgres_enabled(),
-        "oidc_enabled": is_oidc_enabled(),
-        "gcs_bucket": os.getenv("GCS_BUCKET", "local"),
+        "oidc_enabled": oidc_on,
     }
+    if not oidc_on:
+        base.update(
+            {
+                "commit": _resolve_app_commit(),
+                "runtime": "python-langgraph+managed-agents",
+                "fast_model": FAST_MODEL,
+                "sandbox_agent": MANAGED_AGENT_ID,
+                "storage_backend": "neon-postgres-rls+pgvector" if is_postgres_enabled() else "gcs",
+            }
+        )
+    return base
 
 
 _WS_TICKET_TTL_SEC = 120
 
 
 def _ws_ticket_secret() -> bytes:
-    key = (
-        os.getenv("WS_TICKET_SECRET", "").strip()
-        or get_vault_master_key()
-        or os.getenv("GLASSREEF_MCP_TOKEN", "").strip()
+    from vault import derive_purpose_key
+
+    return derive_purpose_key(
+        "ws_ticket",
+        explicit_env="WS_TICKET_SECRET",
+        dev_fallback=MCP_TOKEN or "reef-dev-ticket",
     )
-    if not key:
-        if is_oidc_enabled():
-            raise RuntimeError(
-                "WS_TICKET_SECRET, GLASSREEF_VAULT_MASTER_KEY, or GLASSREEF_MCP_TOKEN "
-                "is required when OIDC authentication is enabled"
-            )
-        key = MCP_TOKEN or "reef-dev-ticket"
-    return key.encode("utf-8")
 
 
-def _mint_ws_ticket(tenant_id: str, sponsor_sub: str | None = None) -> str:
+def _mint_ws_ticket(
+    tenant_id: str,
+    sponsor_sub: str | None = None,
+    *,
+    roles: tuple[str, ...] | list[str] = (),
+    actor_type: str = "human",
+    user_id: str | None = None,
+) -> str:
     import base64
     import hashlib
     import hmac
 
     exp = int(time.time()) + _WS_TICKET_TTL_SEC
     nonce = secrets.token_hex(6)
-    sponsor_clean = (sponsor_sub or "").replace("|", "")
-    payload = f"{tenant_id}|{exp}|{nonce}|{sponsor_clean}".encode("utf-8")
+    payload_obj = {
+        "t": tenant_id,
+        "e": exp,
+        "n": nonce,
+        "s": sponsor_sub or "",
+        "r": [str(r) for r in roles],
+        "a": str(actor_type or "human"),
+        "u": user_id or sponsor_sub or "ws-user",
+    }
+    payload = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
     b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
     sig = hmac.new(_ws_ticket_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
     return f"{b64}.{sig}"
 
 
-def _verify_ws_ticket(ticket: str) -> tuple[str, str | None] | None:
+def _verify_ws_ticket_full(ticket: str) -> dict[str, Any] | None:
     import base64
     import hashlib
     import hmac
@@ -515,29 +630,75 @@ def _verify_ws_ticket(ticket: str) -> tuple[str, str | None] | None:
     try:
         padded = b64 + "=" * (-len(b64) % 4)
         raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        parts = raw.split("|", 3)
-        if len(parts) < 3:
-            return None
-        tenant_id, exp_str, nonce = parts[0], parts[1], parts[2]
-        sponsor_sub = parts[3] if len(parts) > 3 and parts[3] else None
-        if not tenant_id or not nonce or int(exp_str) < int(time.time()):
+        if raw.startswith("{"):
+            obj = json.loads(raw)
+            tenant_id = str(obj.get("t") or "")
+            exp = int(obj.get("e") or 0)
+            nonce = str(obj.get("n") or "")
+            sponsor_sub = str(obj.get("s") or "") or None
+            roles = tuple(str(r) for r in (obj.get("r") or []))
+            actor_type = str(obj.get("a") or "human")
+            user_id = str(obj.get("u") or sponsor_sub or "ws-user")
+        else:
+            parts = raw.split("|", 3)
+            if len(parts) < 3:
+                return None
+            tenant_id, exp, nonce = parts[0], int(parts[1]), parts[2]
+            sponsor_sub = parts[3] if len(parts) > 3 and parts[3] else None
+            roles = ()
+            actor_type = "human"
+            user_id = sponsor_sub or "ws-user"
+        if not tenant_id or not nonce or exp < int(time.time()):
             return None
         # Consume nonce atomically so WS tickets are strictly single-use (M9)
         if not claim_single_use_nonce("ws_ticket", nonce, ttl_seconds=_WS_TICKET_TTL_SEC + 30):
             return None
-        return (tenant_id, sponsor_sub)
+        return {
+            "tenant_id": tenant_id,
+            "sponsor_sub": sponsor_sub,
+            "roles": roles,
+            "actor_type": actor_type,
+            "user_id": user_id,
+        }
     except Exception:
         return None
 
 
+def _verify_ws_ticket(ticket: str) -> tuple[str, str | None] | None:
+    info = _verify_ws_ticket_full(ticket)
+    if info is None:
+        return None
+    return (info["tenant_id"], info["sponsor_sub"])
+
+
 @app.post("/api/webapp/socket-ticket")
-async def api_socket_ticket():
-    return {"ok": True, "ticket": _mint_ws_ticket(get_active_tenant_id(), get_active_sponsor_sub())}
+async def api_socket_ticket(request: Request):
+    auth_ctx = getattr(request.state, "auth", None)
+    roles = tuple(getattr(auth_ctx, "roles", ()) or ()) if auth_ctx is not None else ()
+    actor_type = str(getattr(auth_ctx, "actor_type", "human")) if auth_ctx is not None else "human"
+    user_id = str(getattr(auth_ctx, "user_id", "") or "") if auth_ctx is not None else None
+    return {
+        "ok": True,
+        "ticket": _mint_ws_ticket(
+            get_active_tenant_id(),
+            get_active_sponsor_sub(),
+            roles=roles,
+            actor_type=actor_type,
+            user_id=user_id,
+        ),
+    }
 
 
 # --- A2A Federation (Agent Card + JSON-RPC 2.0 Chief-of-Staff Mesh) ---
 
 _A2A_TASKS: dict[str, dict[str, Any]] = {}
+_A2A_MAX_TASKS = 500
+
+
+def _store_a2a_task(key: str, task_obj: dict[str, Any]) -> None:
+    _A2A_TASKS[key] = task_obj
+    while len(_A2A_TASKS) > _A2A_MAX_TASKS:
+        _A2A_TASKS.pop(next(iter(_A2A_TASKS)))
 GATEWAY_PUBLIC_URL = os.getenv(
     "GLASSREEF_GATEWAY_PUBLIC_URL",
     "http://localhost:8082",
@@ -694,7 +855,7 @@ async def a2a_rpc(request: Request):
                 "mutation_guardrail": "fail_closed",
             },
         }
-        _A2A_TASKS[f"{tenant_id}:{task_id}"] = task_obj
+        _store_a2a_task(f"{tenant_id}:{task_id}", task_obj)
         append_session_event(
             session_id=f"a2a-mesh-{task_id}",
             profile_name=target_profile,
@@ -884,7 +1045,8 @@ def _check_password_login_rate_limit(request: Request, username: str) -> tuple[b
         if xff_parts:
             # Rightmost entry is appended by the trusted reverse proxy (cannot be spoofed by client)
             client_ip = xff_parts[-1]
-    keys = (f"ip:{client_ip}", f"user:{username.strip().lower()}")
+    # L5: Key by client IP and (client IP, username) so a remote attacker cannot lock out a known user from another IP.
+    keys = (f"ip:{client_ip}", f"ip_user:{client_ip}:{username.strip().lower()}")
     now = time.monotonic()
     cutoff = now - window_sec
 
@@ -1025,7 +1187,8 @@ async def auth_native_refresh(request: Request):
 
 
 @app.get("/api/spike/state")
-async def api_spike_state():
+async def api_spike_state(request: Request):
+    _require_tenant_admin(request)
     return store.load()
 
 
@@ -1228,6 +1391,7 @@ async def kanban_list_boards():
 
 @app.post("/api/plugins/kanban/boards")
 async def kanban_create_board(request: Request):
+    _require_tenant_admin(request)
     body = await request.json()
     slug = body.get("slug", "glassreef")
     state = store.load()
@@ -1719,6 +1883,7 @@ async def kanban_list_dispatch_jobs(request: Request, limit: int = Query(50, ge=
 @app.post("/api/plugins/kanban/dispatch")
 async def kanban_dispatch_sweep(request: Request, board: str | None = Query(None)):
     """Reclaim stale leases and dispatch any queued `ready` Kanban cards not already in-flight."""
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     auth_ctx = getattr(request.state, "auth", None)
     sponsor_sub = getattr(auth_ctx, "email", None) or getattr(auth_ctx, "subject", None)
@@ -1944,6 +2109,7 @@ async def kanban_update_task(task_id: str, request: Request, board: str = Query(
 
 @app.delete("/api/plugins/kanban/tasks/{task_id}")
 async def kanban_delete_task(task_id: str, request: Request, board: str = Query("glassreef")):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     state = store.load()
     b = state["boards"].get(board) or next(iter(state["boards"].values()))
@@ -1953,6 +2119,17 @@ async def kanban_delete_task(task_id: str, request: Request, board: str = Query(
     if len(b["tasks"]) == before and deleted_pg == 0:
         raise HTTPException(status_code=404, detail="Task not found")
     store.save(state)
+    record_audit_event(
+        tenant_id=tenant_id,
+        dept_id=tenant_id,
+        actor_type="human",
+        actor_id=_verified_actor_label(request, "operator"),
+        event_type="kanban.delete_task",
+        target=task_id,
+        risk_tier="write",
+        decision="allow",
+        metadata={"board": b["slug"]},
+    )
     return {"ok": True, "deleted": task_id}
 
 
@@ -1961,10 +2138,15 @@ async def kanban_add_comment(task_id: str, request: Request, board: str = Query(
     body = await request.json()
     state = store.load()
     b = state["boards"].get(board) or next(iter(state["boards"].values()))
+    author = (
+        _verified_actor_label(request, "user")
+        if is_oidc_enabled()
+        else str(body.get("author") or "user")
+    )
     for t in b["tasks"]:
         if t["id"].upper() == task_id.upper():
             t.setdefault("comments", []).append(
-                {"author": body.get("author", "user"), "body": body.get("body", ""), "created_at": _now_ms()}
+                {"author": author, "body": body.get("body", ""), "created_at": _now_ms()}
             )
             t["updated_at"] = _now_ms()
             store.save(state)
@@ -2594,9 +2776,32 @@ async def _execute_slash_command(
     *,
     base_url: str,
     emit: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+    auth_ctx: Any = None,
 ) -> str:
     raw = (cmd_text or "").strip()
     low = raw.lower()
+
+    def _require_ws_admin(action_name: str) -> str | None:
+        if _is_human_admin_ctx(auth_ctx):
+            return None
+        actor = str(
+            getattr(auth_ctx, "email", None)
+            or getattr(auth_ctx, "subject", None)
+            or getattr(auth_ctx, "user_id", None)
+            or "unknown"
+        )
+        record_audit_event(
+            tenant_id=get_active_tenant_id(),
+            dept_id=get_active_tenant_id(),
+            actor_type=str(getattr(auth_ctx, "actor_type", "unknown")),
+            actor_id=actor,
+            event_type=f"ws.slash.{action_name}",
+            target=action_name,
+            risk_tier="high",
+            decision="deny",
+            metadata={"reason": "human_admin_required"},
+        )
+        return f"Permission denied: `{action_name}` requires a human tenant admin or owner role."
 
     async def _start(name: str, args: dict[str, Any] | None = None) -> None:
         if emit is not None:
@@ -2613,6 +2818,9 @@ async def _execute_slash_command(
             await emit("tool.complete", payload)
 
     if low.startswith("/refine"):
+        denied = _require_ws_admin("/refine")
+        if denied:
+            return denied
         focus = raw[7:].strip()
         await _start("self_review_curator", {"focus": focus or "general"})
         outcome = await run_curator_graph(force=True, focus=focus)
@@ -2692,6 +2900,9 @@ async def _execute_slash_command(
         )
 
     if low.startswith("/mcp-connect"):
+        denied = _require_ws_admin("/mcp-connect")
+        if denied:
+            return denied
         parts = raw.split()
         if len(parts) < 3:
             return (
@@ -2725,6 +2936,9 @@ async def _execute_slash_command(
         return out_md
 
     if low.startswith("/approve-skill"):
+        denied = _require_ws_admin("/approve-skill")
+        if denied:
+            return denied
         skill_name = raw[14:].strip()
         if not skill_name:
             return "Usage: `/approve-skill <skill_name>` (run `/skills` to see draft skills)."
@@ -2746,6 +2960,9 @@ async def _execute_slash_command(
         return out_md
 
     if low.startswith("/rollback-skill"):
+        denied = _require_ws_admin("/rollback-skill")
+        if denied:
+            return denied
         skill_name = raw[15:].strip()
         if not skill_name:
             return "Usage: `/rollback-skill <skill_name>`"
@@ -2763,6 +2980,9 @@ async def _execute_slash_command(
         return out_md
 
     if low.startswith("/run-sandbox"):
+        denied = _require_ws_admin("/run-sandbox")
+        if denied:
+            return denied
         cmd = raw[12:].strip()
         if not cmd:
             return "Usage: `/run-sandbox <shell_command>` (e.g. `/run-sandbox python3 --version && pytest --version`)"
@@ -2796,18 +3016,58 @@ async def _execute_slash_command(
 # ---------------------------------------------------------------------------
 # 3. WebSocket Gateway (`hermes-gateway-v1` JSON-RPC 2.0 + Bidirectional HITL)
 # ---------------------------------------------------------------------------
+def _is_ws_origin_allowed(ws: WebSocket) -> bool:
+    """Validate WebSocket Origin header to prevent cross-site WebSocket hijacking (M5)."""
+    origin = (ws.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True
+    import urllib.parse as _up
+
+    parsed = _up.urlsplit(origin)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    allowed_origins: set[str] = set()
+    for raw in (
+        os.getenv("GLASSREEF_WEB_PUBLIC_URL", ""),
+        os.getenv("GLASSREEF_PUBLIC_BASE_URL", ""),
+        WEB_PUBLIC_URL,
+        PUBLIC_BASE_URL,
+    ):
+        clean = raw.strip().rstrip("/")
+        if clean:
+            p = _up.urlsplit(clean)
+            if p.scheme and p.netloc:
+                allowed_origins.add(f"{p.scheme}://{p.netloc}".lower())
+    for raw in os.getenv("GLASSREEF_ALLOWED_WS_ORIGINS", "").split(","):
+        clean = raw.strip().rstrip("/").lower()
+        if clean:
+            allowed_origins.add(clean)
+    host_hdr = (ws.headers.get("host") or "").strip().lower()
+    if host_hdr:
+        allowed_origins.add(f"http://{host_hdr}")
+        allowed_origins.add(f"https://{host_hdr}")
+    if f"{parsed.scheme}://{parsed.netloc}".lower() in allowed_origins:
+        return True
+    if not is_oidc_enabled() and parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    return False
+
+
 @app.websocket("/api/ws")
 async def gateway_ws(ws: WebSocket):
+    if not _is_ws_origin_allowed(ws):
+        await ws.close(code=4403, reason="Disallowed WebSocket Origin")
+        return
     requested = ws.headers.get("sec-websocket-protocol", "")
     offered_protocols = [p.strip() for p in requested.split(",") if p.strip()]
     subprotocol = "hermes-gateway-v1" if "hermes-gateway-v1" in offered_protocols else None
 
-    # Authenticate WebSocket connection and bind strict per-tenant RLS + human sponsor context!
-    ticket_info: tuple[str, str | None] | None = None
+    # Authenticate WebSocket connection and bind strict per-tenant RLS + human sponsor + RBAC context (H2)
+    ticket_info: dict[str, Any] | None = None
     for proto in offered_protocols:
         if proto.startswith("hermes-gateway-ticket."):
             raw_ticket = proto.split(".", 1)[1].strip()
-            ticket_info = _verify_ws_ticket(raw_ticket)
+            ticket_info = _verify_ws_ticket_full(raw_ticket)
             break
 
     # Reject ?token= query-string secrets so tokens never leak into access logs (M9)
@@ -2822,9 +3082,22 @@ async def gateway_ws(ws: WebSocket):
     if not ws_token:
         ws_token = (ws.cookies.get("reef_session") or "").strip()
 
+    from auth import AuthContext
+
     resolved_sponsor: str | None = None
+    ws_auth: AuthContext
     if ticket_info:
-        resolved_tenant, resolved_sponsor = ticket_info
+        resolved_tenant = ticket_info["tenant_id"]
+        resolved_sponsor = ticket_info["sponsor_sub"]
+        ws_auth = AuthContext(
+            user_id=ticket_info["user_id"],
+            tenant_id=resolved_tenant,
+            roles=tuple(ticket_info.get("roles") or ()),
+            authenticated=True,
+            subject=resolved_sponsor or ticket_info["user_id"],
+            email=resolved_sponsor,
+            actor_type=str(ticket_info.get("actor_type") or "human"),
+        )
     elif is_oidc_enabled():
         if not ws_token:
             await ws.close(code=4401, reason="Missing Bearer token")
@@ -2842,6 +3115,13 @@ async def gateway_ws(ws: WebSocket):
             or ws.query_params.get("tenant_id")
             or "reef-default"
         ).strip() or "reef-default"
+        ws_auth = AuthContext(
+            user_id="spike-user",
+            tenant_id=resolved_tenant,
+            roles=("admin",),
+            authenticated=False,
+            actor_type="human",
+        )
 
     ctx_tok = set_active_tenant_id(resolved_tenant)
     sponsor_tok = set_active_sponsor_sub(resolved_sponsor)
@@ -2874,8 +3154,11 @@ async def gateway_ws(ws: WebSocket):
                 resp_id = str(msg["id"])
                 fut = pending_server_requests.pop(resp_id, None)
                 if fut and not fut.done():
-                    result_obj = msg.get("result") or {"decision": "deny"}
-                    fut.set_result(result_obj)
+                    if not _is_human_ctx(ws_auth):
+                        fut.set_result({"decision": "deny", "reason": "Only verified human operators may approve tool executions."})
+                    else:
+                        result_obj = msg.get("result") or {"decision": "deny"}
+                        fut.set_result(result_obj)
                 continue
 
             rpc_id = msg.get("id")
@@ -3127,7 +3410,7 @@ async def gateway_ws(ws: WebSocket):
                     try:
                         # Single shared slash-command handler for prompt.submit & slash.exec (L3)
                         if _is_direct_slash_command(target_text):
-                            reply = await _execute_slash_command(target_text, base_url=base_url, emit=_emit)
+                            reply = await _execute_slash_command(target_text, base_url=base_url, emit=_emit, auth_ctx=ws_auth)
                             await _emit("message.delta", {"delta": reply, "text": reply})
                         else:
                             use_sandbox = target_profile == "factory-runner" or target_text.lower().startswith("/sandbox")
@@ -3174,10 +3457,10 @@ async def gateway_ws(ws: WebSocket):
                 if cmd_lower == "/sandbox" or cmd_lower.startswith("/sandbox "):
                     await safe_send({"jsonrpc": "2.0", "id": rpc_id, "result": {"type": "send", "text": cmd_raw}})
                 elif _is_direct_slash_command(cmd_raw):
-                    out_md = await _execute_slash_command(cmd_raw, base_url=_resolve_public_base(ws), emit=None)
+                    out_md = await _execute_slash_command(cmd_raw, base_url=_resolve_public_base(ws), emit=None, auth_ctx=ws_auth)
                     await safe_send({"jsonrpc": "2.0", "id": rpc_id, "result": {"output": out_md}})
                 else:
-                    out_md = await _execute_slash_command("/help", base_url=_resolve_public_base(ws), emit=None)
+                    out_md = await _execute_slash_command("/help", base_url=_resolve_public_base(ws), emit=None, auth_ctx=ws_auth)
                     await safe_send({"jsonrpc": "2.0", "id": rpc_id, "result": {"output": out_md}})
 
             else:

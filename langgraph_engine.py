@@ -995,6 +995,7 @@ def _pattern_matches(pattern: str, tool_name: str) -> bool:
 
 
 EXTERNAL_COMMONS_ALLOWED_TOOLS = frozenset({"load_skill", "list_cards", "request_human_approval"})
+UNTRUSTED_TOOL_STRIP_SOURCES = frozenset({"external_commons", "peer_webhook", "peer_federation"})
 
 
 def is_tool_allowed_for_profile(
@@ -1003,9 +1004,9 @@ def is_tool_allowed_for_profile(
     *,
     untrusted_source: str | None = None,
 ) -> bool:
-    # Deterministic untrusted-source containment: external_commons turns cannot access
-    # private memory, mutating Kanban/cron/profile tools, or remote MCP connectors.
-    if (untrusted_source or "").strip().lower() == "external_commons":
+    # Deterministic untrusted-source containment: external_commons and peer_federation turns cannot access
+    # private memory, mutating Kanban/cron/profile tools, or remote MCP connectors (H4).
+    if (untrusted_source or "").strip().lower() in UNTRUSTED_TOOL_STRIP_SOURCES:
         if tool_name not in EXTERNAL_COMMONS_ALLOWED_TOOLS:
             return False
     allowed, denied = resolve_profile_tool_policy(profile)

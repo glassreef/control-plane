@@ -68,8 +68,10 @@ def verify_webhook_hmac(
     signature_hex: str | None,
     *,
     max_skew_seconds: int = 300,
+    nonce: str | None = None,
+    enforce_replay: bool = True,
 ) -> tuple[bool, str]:
-    """Verify V2 generic HMAC-SHA256 webhook signature (`<timestamp>.<raw_body>`) with ±300s replay guard."""
+    """Verify V2 generic HMAC-SHA256 webhook signature (`<timestamp>.<raw_body>`) with ±300s + single-use replay guard (L1)."""
     if not timestamp_str or not signature_hex:
         return False, "missing_signature_headers"
     try:
@@ -83,6 +85,12 @@ def verify_webhook_hmac(
     provided = signature_hex.strip().lower().removeprefix("sha256=")
     if not hmac.compare_digest(expected, provided):
         return False, "signature_mismatch"
+    if enforce_replay:
+        from db import claim_single_use_nonce
+
+        replay_token = (nonce or "").strip() or hashlib.sha256(signed_payload + expected.encode("ascii")).hexdigest()[:32]
+        if not claim_single_use_nonce("webhook_hmac", replay_token, ttl_seconds=max_skew_seconds * 2 + 60):
+            return False, "replay_detected"
     return True, "ok"
 
 

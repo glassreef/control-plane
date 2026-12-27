@@ -222,8 +222,13 @@ def _resolve_host_ips(hostname: str, port: int) -> list[ipaddress.IPv4Address | 
     return out
 
 
-def validate_remote_mcp_url(raw_url: str, *, resolve_dns: bool = True) -> str:
-    """Validate that a remote MCP URL resolves strictly to public global IP addresses (M1 SSRF defense)."""
+def validate_remote_mcp_url(
+    raw_url: str,
+    *,
+    resolve_dns: bool = True,
+    extra_allowed_hosts_env: str | None = None,
+) -> str:
+    """Validate that a remote URL resolves strictly to public global IP addresses (M1/M7 SSRF defense)."""
     url = (raw_url or "").strip()
     if not url or any(ord(c) < 0x20 or ord(c) == 0x7F for c in url) or "\\" in url or "#" in url:
         raise UnsafeRemoteMcpUrlError("Invalid remote MCP URL.")
@@ -248,6 +253,8 @@ def validate_remote_mcp_url(raw_url: str, *, resolve_dns: bool = True) -> str:
         raise UnsafeRemoteMcpUrlError("Port out of range in remote MCP URL.")
 
     allowed_hosts = {h.strip().lower() for h in os.getenv("GLASSREEF_REMOTE_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    if extra_allowed_hosts_env:
+        allowed_hosts |= {h.strip().lower() for h in os.getenv(extra_allowed_hosts_env, "").split(",") if h.strip()}
     if host not in allowed_hosts:
         if host in _BLOCKED_HOSTNAMES or host.endswith(_BLOCKED_HOST_SUFFIXES):
             raise UnsafeRemoteMcpUrlError(f"Blocked internal/reserved hostname in remote MCP URL: {host}")

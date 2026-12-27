@@ -271,7 +271,7 @@ def test_m8_verified_webhook_creates_kanban_card_and_dispatches(monkeypatch):
     assert d1["dispatched"] is False
     dispatch_mock.assert_not_awaited()
 
-    # 2. auto_dispatch creates `ready` card and invokes dispatcher
+    # 2. Even with auto_dispatch=True on /dispatch route, peer webhooks are quarantined in `triage` and NEVER auto-dispatched (H4)
     body2 = json.dumps({"title": "Urgent triage", "body": "Please investigate", "auto_dispatch": True}).encode("utf-8")
     r2 = client.post(
         "/api/webhooks/reef-default/dispatch",
@@ -286,9 +286,11 @@ def test_m8_verified_webhook_creates_kanban_card_and_dispatches(monkeypatch):
     assert r2.status_code == 202
     d2 = r2.json()
     assert d2["created_card_id"].startswith("WH-")
-    assert d2["dispatched"] is True
-    assert d2["dispatch_job_id"] == "job-wh-1"
-    dispatch_mock.assert_awaited_once()
+    assert d2["status"] == "triage"
+    assert d2["quarantined"] is True
+    assert d2["dispatched"] is False
+    assert d2["dispatch_job_id"] is None
+    dispatch_mock.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

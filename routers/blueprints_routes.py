@@ -24,6 +24,7 @@ from factory_pipeline import import_factory_incident, verify_sandbox_run_for_car
 from langgraph_engine import FAST_MODEL, MANAGED_AGENT_ID
 from routers.deps import (
     request_tenant_id as _request_tenant_id,
+    require_human_member as _require_human_member,
     require_tenant_admin as _require_tenant_admin,
 )
 from sandbox_jobs import get_sandbox_job_result, launch_sandbox_job
@@ -81,6 +82,7 @@ async def api_list_factory_incidents(request: Request):
 
 @router.post("/api/factory/incidents")
 async def api_import_factory_incident(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = await request.json()
     title = str(body.get("title") or "").strip()
@@ -111,13 +113,29 @@ async def api_list_factory_proposals(request: Request):
 
 @router.post("/api/factory/qa/verify")
 async def api_factory_qa_verify(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     body = await request.json()
+    command = str(body.get("command") or "").strip()
+    task_id = str(body.get("taskId") or body.get("task_id") or "").strip() or None
+    auth_ctx = getattr(request.state, "auth", None)
+    actor_id = (getattr(auth_ctx, "email", None) or getattr(auth_ctx, "subject", None) or "operator") if auth_ctx else "operator"
+    record_audit_event(
+        tenant_id=tenant_id,
+        dept_id=tenant_id,
+        actor_type="human",
+        actor_id=str(actor_id),
+        event_type="sandbox.qa_verify",
+        target=task_id or "sandbox",
+        risk_tier="high",
+        decision="allow",
+        metadata={"command_preview": command[:160]},
+    )
     res = await verify_sandbox_run_for_card(
         tenant_id=tenant_id,
         run_id=str(body.get("runId") or body.get("run_id") or "").strip() or None,
-        task_id=str(body.get("taskId") or body.get("task_id") or "").strip() or None,
-        command=str(body.get("command") or "").strip(),
+        task_id=task_id,
+        command=command,
         repo_url=str(body.get("repoUrl") or body.get("repo_url") or "").strip(),
         git_ref=str(body.get("gitRef") or body.get("git_ref") or "main").strip() or "main",
     )
@@ -224,6 +242,7 @@ async def api_list_audit_events(
 
 @router.post("/api/audit/export/gcs")
 async def api_export_audit_gcs(request: Request):
+    _require_tenant_admin(request)
     tenant_id = _request_tenant_id(request)
     return export_audit_batch_to_gcs(tenant_id)
 
@@ -239,6 +258,7 @@ async def api_get_card_proof_bundle(card_id: str, request: Request):
 
 @router.post("/api/tenant/blueprint/interview")
 async def blueprint_architect_interview(request: Request):
+    _require_human_member(request)
     body = await request.json()
     messages = body.get("messages")
     if not isinstance(messages, list):

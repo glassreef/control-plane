@@ -27,10 +27,30 @@ spec:
       labels:
         app: control-plane
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: control-plane
           image: {{ .Values.controlPlane.image }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: {{ (.Values.controlPlane.resources.requests.cpu | default "100m") | quote }}
+              memory: {{ (.Values.controlPlane.resources.requests.memory | default "256Mi") | quote }}
+            limits:
+              cpu: {{ (.Values.controlPlane.resources.limits.cpu | default "1000m") | quote }}
+              memory: {{ (.Values.controlPlane.resources.limits.memory | default "1Gi") | quote }}
           ports:
             - containerPort: 8080
           env:

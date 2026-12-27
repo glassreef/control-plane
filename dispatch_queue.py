@@ -24,7 +24,6 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from auth import is_oidc_enabled
 from db import (
     claim_dispatch_job_pg,
     complete_dispatch_job_pg,
@@ -34,7 +33,7 @@ from db import (
     list_dispatch_jobs_pg,
     reclaim_stale_dispatch_jobs_pg,
 )
-from vault import get_vault_master_key
+from vault import derive_purpose_key
 
 logger = logging.getLogger("reef.dispatch")
 
@@ -50,20 +49,11 @@ _local_semaphore: asyncio.Semaphore | None = None
 
 
 def _dispatch_secret() -> bytes:
-    raw = (
-        os.getenv("GLASSREEF_DISPATCH_SECRET", "").strip()
-        or os.getenv("WS_TICKET_SECRET", "").strip()
-        or os.getenv("GLASSREEF_VAULT_KEY", "").strip()
-        or get_vault_master_key()
+    return derive_purpose_key(
+        "dispatch_hmac",
+        explicit_env="GLASSREEF_DISPATCH_SECRET",
+        dev_fallback="reef-dev-dispatch-secret-change-me",
     )
-    if not raw:
-        if is_oidc_enabled():
-            raise RuntimeError(
-                "GLASSREEF_DISPATCH_SECRET (or WS_TICKET_SECRET / GLASSREEF_VAULT_KEY / GLASSREEF_VAULT_MASTER_KEY) "
-                "is required when OIDC authentication is enabled"
-            )
-        raw = "reef-dev-dispatch-secret-change-me"
-    return raw.encode("utf-8")
 
 
 def sign_dispatch_job(job_id: str, tenant_id: str) -> str:
