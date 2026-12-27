@@ -15,8 +15,8 @@ GlassReef gives you a **self-hosted multi-agent workspace** where you keep full 
 - **Autonomous Kanban & Scheduled Routines:** Move a card to `Ready` or schedule a recurring cron brief; agents pick up work reliably, stream progress, and deliver summaries to your Routine Inbox.
 - **Human-in-the-Loop Approvals:** Agents pause and request your click before running mutating external tools, creating schedules, or taking high-risk actions — with a verifiable audit trail of every decision.
 - **Remote MCP & OAuth Connectors:** Connect Notion, Linear, Atlassian, Sentry, GitHub, Slack, Google Calendar, or any custom Streamable HTTP MCP server with encrypted per-workspace token storage.
-- **Reef Commons (Tier-1 DMZ — Default for External Collaboration):** Run an owned, lightweight ActivityPub server (GoToSocial) in front of your fleet so external humans and third-party bots can message `@agent@yourreef.net` over open protocols without ever touching your private control plane. Inbound mentions are quarantined into Kanban Triage with rate limits, bot-loop caps, and human-in-the-loop reply approval.
-- **Direct Fleet Peering (Tier-2 Advanced):** For multi-fleet operators and high-trust partner links, peer two GlassReef servers with a one-time invite token for signed webhooks and A2A delegation — and revoke anytime.
+- **Reef Commons & Matrix Commons (Tier-1 DMZ — Default for External Collaboration):** Run an owned ActivityPub server (**GoToSocial**, `--profile commons`) and/or federated Matrix homeserver (**Tuwunel**, `--profile matrix`) in front of your fleet so external humans and third-party bots can message `@chief_of_staff@yourreef.net` or join `#joint-ops:matrix.yourreef.net` without ever touching your private control plane. Inbound messages are quarantined into Kanban Triage with persistent rate limits, bot-loop caps, 1-click zero-tool **Draft with Agent**, and human-in-the-loop reply approval.
+- **Per-Agent Keycloak Identities & Direct Fleet Peering (Tier-2 Advanced):** Give every AI agent its own Keycloak OAuth 2.1 service-account identity (`agent-chief-of-staff`, `agent-research`, `agent-architect`, distinct from human users and ready for AgentGateway/MCP OBO/Cloud WIF), and peer multiple GlassReef servers via one-time invites for HMAC-signed webhooks, A2A delegation, and **Federated War Rooms** — revocable anytime.
 
 ---
 
@@ -46,8 +46,8 @@ mkdir -p secrets
 printf '%s' "reef-local-mcp-token" > secrets/mcp-token
 printf '%s' "${GOOGLE_API_KEY:-placeholder}" > secrets/gemini-api-key
 docker compose pull && docker compose up -d
-# Optional: enable Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial on :8088):
-# docker compose --profile commons up -d && ./seed-commons-agents.sh
+# Optional: enable Reef Commons (ActivityPub on :8088) and/or Matrix Commons (Tuwunel on :8448):
+# docker compose --profile commons --profile matrix up -d
 ./seed-local-user.sh   # creates local operator `dev` / `reef-local-dev`
 ```
 Open **http://localhost:4173** and sign in via 1-click Browser SSO (`dev` / `reef-local-dev`).
@@ -55,7 +55,7 @@ Open **http://localhost:4173** and sign in via 1-click Browser SSO (`dev` / `ree
 ### Option 2: Kubernetes (Helm OCI Chart — OrbStack, EKS, AKS, GKE)
 ```bash
 helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.3.0 -n glassreef-stack --create-namespace \
+  --version 0.3.1 -n glassreef-stack --create-namespace \
   --set-string secrets.googleApiKey="$GOOGLE_API_KEY"
 ```
 
@@ -70,7 +70,8 @@ helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
   - **[Post-Install & Day-2 Checklist](./docs/runbooks/POST_INSTALL_CHECKLIST.md)** — Rotating default secrets, Keycloak RBAC users, LLM switching, backups, and upgrades.
   - **[Public Endpoints, Reverse Proxies & Cloudflare Tunnel](./docs/runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** — Exact public vs. private port matrix, `cloudflared` config, Caddy, Tailscale, K8s Ingress, and OAuth callback URLs.
   - **[Reef Commons (DMZ) End-to-End Setup](./docs/runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** — Step-by-step GoToSocial (`--profile commons`) and existing Mastodon / Akkoma server integration with HITL reply approvals.
-- **[Reef Commons Architecture & DMZ Design](./docs/REEF_COMMONS_DESIGN.md)** — Tier-1 ActivityPub DMZ meeting ground vs. Tier-2 Direct Fleet Peering.
+  - **[Matrix Commons (Federated Group Chat) Setup](./docs/runbooks/MATRIX_COMMONS_RUNBOOK.md)** — Step-by-step Tuwunel (`--profile matrix`), `.well-known` federation over Cloudflare Tunnel, Keycloak OIDC, and `glassreef.net` listing.
+- **[Reef Commons Design](./docs/REEF_COMMONS_DESIGN.md)** & **[Federated Rooms / Matrix Commons Design](./docs/MATRIX_COMMONS_DESIGN.md)** — Tier-1 ActivityPub & Matrix DMZ vs. Tier-2 Direct Fleet Peering & Federated War Rooms.
 - **[Docker Compose Stack](./deploy/compose/README.md)** — Local & private LAN/home-lab Compose reference.
 - **[Kubernetes Helm Chart](./deploy/helm/glassreef-stack/README.md)** — OrbStack local K8s and managed cloud profiles (EKS, AKS, GKE).
 

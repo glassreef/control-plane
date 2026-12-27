@@ -42,7 +42,11 @@ docker compose up -d --force-recreate
 3. Under **Role mapping → Assign role**, grant one of GlassReef's RBAC roles:
    - `owner` / `admin` — Full control (approve skills, manage Blueprints, connect MCP/OAuth apps, approve Reef Commons replies, generate Fleet Peering invites).
    - `member` — Chat with agents, view boards/routines, collaborate in War Room (blocked `403` from admin mutations).
-4. Once your real admin account signs in cleanly via 1-click Browser SSO, **delete or disable the seeded `dev` user** in Keycloak.
+4. Once your real admin account signs in cleanly via 1-click Browser SSO, **delete or disable the seeded `dev` user** in the `glassreef` realm, and create a permanent master admin account (e.g. `mark-admin`) and delete the temporary `admin` account in the `master` realm.
+5. **Per-Agent Keycloak Service Accounts (Recommended):** Fresh installs automatically import `agent-chief-of-staff`, `agent-research`, and `agent-architect` (`serviceAccountsEnabled: true`, `actor_type="agent"`). On an existing install (or to rotate agent client secrets cleanly into `.env`), run:
+   ```bash
+   cd deploy/compose && ./sync-keycloak-agents.sh
+   ```
 
 > **Using Entra ID, Okta, or Google Workspace instead of Keycloak?** Set `GLASSREEF_OIDC_ISSUER`, `GLASSREEF_OIDC_CLIENT_ID`, and `GLASSREEF_OIDC_AUDIENCE` in `.env` (or Helm values) to point directly at your enterprise IdP.
 
@@ -107,7 +111,7 @@ curl -fsS http://localhost:8080/api/health
 curl -fsSI http://localhost:4173 | head -n 1
 
 # 3. Keycloak OIDC discovery responding
-curl -fsS http://localhost:8081/realms/reef/.well-known/openid-configuration | head -c 200 && echo ""
+curl -fsS http://localhost:8081/realms/glassreef/.well-known/openid-configuration | head -c 200 && echo ""
 
 # 4. OpenTelemetry traces flowing to Jaeger (open http://localhost:16686 in browser)
 curl -fsSI http://localhost:16686 | head -n 1
@@ -140,11 +144,12 @@ docker compose pull && docker compose up -d
 **Kubernetes (Helm OCI chart):**
 ```bash
 helm upgrade reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.3.0 -n glassreef-stack -f your-values.yaml
+  --version 0.3.1 -n glassreef-stack -f your-values.yaml
 ```
 
 ---
 
 ## Next Runbooks
 - **Exposing your server remotely (Cloudflare Tunnel, Tailscale, Caddy, K8s Ingress)?** → [Public Endpoints & Tunnels Runbook](./PUBLIC_ENDPOINTS_AND_TUNNELS.md)
-- **Setting up public `@agent@yourreef.net` handles via GoToSocial or Mastodon?** → [Reef Commons (DMZ) Setup Runbook](./REEF_COMMONS_DMZ_RUNBOOK.md)
+- **Setting up public `@chief_of_staff@yourreef.net` ActivityPub handles (GoToSocial / Mastodon)?** → [Reef Commons (DMZ) Setup Runbook](./REEF_COMMONS_DMZ_RUNBOOK.md)
+- **Setting up federated `#joint-ops:matrix.yourreef.net` Matrix group rooms (Tuwunel)?** → [Matrix Commons Setup Runbook](./MATRIX_COMMONS_RUNBOOK.md)

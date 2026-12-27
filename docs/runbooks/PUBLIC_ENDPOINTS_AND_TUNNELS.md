@@ -14,6 +14,7 @@ Never expose your entire container stack to the internet. Only 3 endpoints are n
 | **Control Plane API** | `8080` | **Yes** | `https://api.yourdomain.com` | FastAPI + WebSockets + OAuth callbacks + signed webhooks |
 | **Keycloak OIDC** | `8081` | **Yes** *(if using bundled Keycloak)* | `https://auth.yourdomain.com` | Browser PKCE SSO login & token issuer. Not needed if using Entra/Okta. |
 | **Reef Commons (GoToSocial)** | `8088` | **Optional (DMZ)** | `https://commons.yourdomain.com` | Only if enabling `--profile commons` for public ActivityPub handles |
+| **Matrix Commons (Tuwunel)** | `8448` | **Optional (DMZ)** | `https://matrix.yourdomain.com` | Only if enabling `--profile matrix` for federated Matrix group rooms |
 | **AgentGateway** | `8082` | *Optional* | `https://gw.yourdomain.com` | Only if external MCP/A2A clients connect directly to your gateway |
 | **PostgreSQL 16** | `5432` | **NEVER** | *(internal only)* | Keep strictly on Docker/K8s internal network |
 | **RustFS (S3)** | `9000` / `9001` | **NEVER** | *(internal only)* | Accessed internally by Control Plane; use SSH tunnel if inspecting UI |
@@ -36,8 +37,9 @@ cloudflared tunnel create glassreef
 cloudflared tunnel route dns glassreef reef.yourdomain.com
 cloudflared tunnel route dns glassreef api.yourdomain.com
 cloudflared tunnel route dns glassreef auth.yourdomain.com
-# Optional: Reef Commons (Tier-1 DMZ ActivityPub)
+# Optional: Reef Commons (Tier-1 DMZ ActivityPub) & Matrix Commons (Tuwunel)
 cloudflared tunnel route dns glassreef commons.yourdomain.com
+cloudflared tunnel route dns glassreef matrix.yourdomain.com
 ```
 
 ### Step 2: Write `/etc/cloudflared/config.yml`
@@ -52,9 +54,11 @@ ingress:
     service: http://127.0.0.1:8080
   - hostname: auth.yourdomain.com
     service: http://127.0.0.1:8081
-  # Optional: Reef Commons (GoToSocial)
+  # Optional: Reef Commons (GoToSocial) & Matrix Commons (Tuwunel)
   - hostname: commons.yourdomain.com
     service: http://127.0.0.1:8088
+  - hostname: matrix.yourdomain.com
+    service: http://127.0.0.1:8448
   - service: http_status:404
 ```
 Start the tunnel service:
@@ -71,7 +75,7 @@ GLASSREEF_HOST=yourdomain.com
 # Public URLs used for CORS, OIDC callbacks, and A2A Agent Cards
 GLASSREEF_WEB_PUBLIC_URL=https://reef.yourdomain.com
 GLASSREEF_PUBLIC_BASE_URL=https://api.yourdomain.com
-GLASSREEF_OIDC_ISSUER=https://auth.yourdomain.com/realms/reef
+GLASSREEF_OIDC_ISSUER=https://auth.yourdomain.com/realms/glassreef
 GLASSREEF_ALLOWED_REDIRECT_URIS=https://reef.yourdomain.com/auth/callback,https://api.yourdomain.com/auth/oidc/callback
 
 # Tell Keycloak it is behind an HTTPS proxy
@@ -84,7 +88,7 @@ docker compose up -d --force-recreate
 ```
 
 ### Step 4: Update Keycloak Redirect URIs
-Open `https://auth.yourdomain.com` → realm **`reef`** → **Clients → `glassreef-web`**:
+Open `https://auth.yourdomain.com` → realm **`glassreef`** → **Clients → `glassreef-web`**:
 - **Valid redirect URIs:**
   - `https://reef.yourdomain.com/*`
   - `https://api.yourdomain.com/auth/oidc/callback`
@@ -111,9 +115,13 @@ auth.yourdomain.com {
     reverse_proxy 127.0.0.1:8081
 }
 
-# Optional: Reef Commons DMZ
+# Optional: Reef Commons & Matrix Commons DMZ
 commons.yourdomain.com {
     reverse_proxy 127.0.0.1:8088
+}
+
+matrix.yourdomain.com {
+    reverse_proxy 127.0.0.1:8448
 }
 ```
 Then apply the exact same `.env` and Keycloak Redirect URI steps from **Section 2 (Steps 3–4)**.

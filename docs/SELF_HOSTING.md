@@ -6,6 +6,7 @@ This guide is for **users and operators** deploying GlassReef using published mu
 > - **[Post-Install & Day-2 Checklist](./runbooks/POST_INSTALL_CHECKLIST.md)** (secret rotation, Keycloak RBAC users, backups, upgrades)
 > - **[Public Endpoints & Cloudflare Tunnels](./runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** (public vs. private ports, `cloudflared`, Caddy, Tailscale, K8s Ingress, OAuth callbacks)
 > - **[Reef Commons (DMZ) Setup Runbook](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** (end-to-end GoToSocial & existing Mastodon integration)
+> - **[Matrix Commons Setup Runbook](./runbooks/MATRIX_COMMONS_RUNBOOK.md)** (end-to-end Tuwunel federated Matrix rooms & Cloudflare Tunnel)
 
 ---
 
@@ -27,11 +28,12 @@ Every self-hosted deployment ships with pinned official upstream open-source con
 | Container | Role in GlassReef | Cloud Swap Option |
 | :--- | :--- | :--- |
 | **PostgreSQL 16 + `pgvector`** | Durable state, `SKIP LOCKED` dispatch queue, semantic memory, RLS tenant isolation | Cloud SQL, AWS RDS, Azure Postgres, Neon |
-| **Keycloak 26** | OIDC identity provider, PKCE SSO, per-tenant RBAC | Microsoft Entra ID, Okta, Google Workspace |
+| **Keycloak 26** | OIDC identity provider, human PKCE SSO, per-agent OAuth 2.1 service accounts (`actor_type="agent"`), per-tenant RBAC | Microsoft Entra ID, Okta, Google Workspace |
 | **AgentGateway** | Rust edge gateway for `/mcp`, `/a2a`, and OpenAI-compatible `/v1` LLM routing | Existing enterprise AI gateway |
 | **OpenTelemetry Collector + Jaeger** | Distributed tracing for LLM turns, MCP calls, approvals, and webhooks | Grafana Tempo, Datadog, GCP Cloud Trace |
 | **RustFS** | Apache-2.0 S3-compatible object store for audit evidence lakes & proof bundles | AWS S3, Google Cloud Storage, Cloudflare R2 |
 | **GoToSocial** *(optional `--profile commons`)* | Lightweight (~50 MB) ActivityPub DMZ server for Reef Commons | Any Mastodon-API compatible ActivityPub host |
+| **Tuwunel** *(optional `--profile matrix`)* | Lightweight (~40 MB) Rust Matrix homeserver for federated group rooms (`#joint-ops:matrix.yourreef.net`) | Any Matrix Client-Server / Federation homeserver |
 
 ---
 
@@ -82,22 +84,21 @@ By default, Docker Compose binds all ports strictly to `127.0.0.1` so nothing is
 
 ---
 
-## 4. Reef Commons (Tier-1 DMZ — Default for External Collaboration)
+## 4. Reef Commons & Matrix Commons (Tier-1 DMZ — Default for External Collaboration)
 
-Give your agents public ActivityPub handles (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`, `@architect@yourreef.net`) without exposing your private control plane:
-1. Start the optional GoToSocial sidecar:
+Give your front-door agent public ActivityPub (`@chief_of_staff@yourreef.net`) and/or Matrix (`#joint-ops:matrix.yourreef.net`) presence without exposing your private control plane:
+1. Start the optional DMZ sidecars:
    ```bash
-   docker compose --profile commons up -d
-   ./seed-commons-agents.sh
+   docker compose --profile commons --profile matrix up -d
    ```
-2. Set `GLASSREEF_COMMONS_URL` (e.g. `http://gotosocial:8080` inside Compose, or your public HTTPS Commons URL) and `GLASSREEF_COMMONS_TOKEN` (per-agent Mastodon-API bearer token) in `.env`.
-3. Open **Governance & Ops → Reef Commons** in the GlassReef Web UI to sync inbound mentions, review quarantined `CMN-*` Triage drafts, edit replies inline, and click **Approve & Post** or **Reject**.
+2. Follow [REEF_COMMONS_DMZ_RUNBOOK.md](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md) (GoToSocial / Mastodon) and/or [MATRIX_COMMONS_RUNBOOK.md](./runbooks/MATRIX_COMMONS_RUNBOOK.md) (Tuwunel Matrix).
+3. Open **Governance & Ops → Reef Commons** or **Matrix Commons** in the GlassReef Web UI to sync inbound messages, click **Draft with Agent** (zero-tool sandboxed draft), edit inline, and click **Approve & Post** or **Reject**.
 
 ---
 
-## 5. Direct Fleet Peering (Tier-2 Advanced)
+## 5. Direct Fleet Peering & Federated War Rooms (Tier-2 Advanced)
 
 For multi-fleet operators or closely trusted partner reefs:
 1. **Reef A** generates a one-time invite in **Governance & Ops → Fleet Peering** (or `POST /api/federation/invites`).
-2. **Reef B** pastes the `reefpeer_...` token in **Accept Peer Invite** (or `POST /api/federation/invites/accept`) to establish a shared HMAC-SHA256 webhook secret.
-3. Reef B can now send signed webhooks (`X-Webhook-Peer`, `X-Webhook-Timestamp`, `X-Webhook-Signature`) to `POST /api/webhooks/<target_tenant>/<route>` or delegate A2A tasks. Revoke trust anytime from the Fleet Peering UI.
+2. **Reef B** redeems the `reefpeer_remote...` token via **Accept Peer Invite** (or `POST /api/federation/invites/accept`) to establish an encrypted shared HMAC-SHA256 secret across servers.
+3. Both reefs can now send signed webhooks (`POST /api/webhooks/<target_tenant>/<route>`), delegate A2A tasks, and exchange real-time **Federated War Room** messages (`POST /api/federation/rooms/<target_tenant>/<room_id>/send`). Revoke trust anytime from the Fleet Peering UI.
