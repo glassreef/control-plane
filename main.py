@@ -157,6 +157,7 @@ from routers.deps import (
     safe_json_body as _safe_json_body,
 )
 from routers.federation_routes import register_webhook_dispatcher, router as federation_router
+from routers.matrix_routes import router as matrix_router
 from routers.ops_routes import router as ops_router
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -2408,12 +2409,13 @@ async def api_search_sessions(q: str = Query(""), profile: str | None = None):
 
 
 
-# --- Modular Domain Routers (connectors, blueprints/audit, ops, federation/webhooks, commons) ---
+# --- Modular Domain Routers (connectors, blueprints/audit, ops, federation/webhooks, commons, matrix) ---
 app.include_router(connectors_router)
 app.include_router(blueprints_router)
 app.include_router(ops_router)
 app.include_router(federation_router)
 app.include_router(commons_router)
+app.include_router(matrix_router)
 
 _KNOWN_SLASH_PREFIXES = (
     "/refine",

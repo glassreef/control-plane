@@ -1,6 +1,6 @@
 # Design: Federated Group Chat Rooms (Tier-2 Native War Rooms & Tier-1 Matrix Commons)
 
-**Status:** Tier-2 Federated War Rooms Shipped (`v0.3.1`) · Tier-1 Matrix Commons Proposed  
+**Status:** Tier-2 Federated War Rooms Shipped (`v0.3.1`) · Tier-1 Matrix Commons Phase 1 Shipped (`--profile matrix` + `matrix_bridge.py` + `/api/matrix/*`)  
 
 ---
 
@@ -25,11 +25,19 @@ Once Reef A and Reef B complete the cross-server `reefpeer_remote.*` peering han
 
 ---
 
-## 3. Tier-1 Open Group Chat: Matrix Commons (`--profile matrix`, Proposed)
+## 3. Tier-1 Open Group Chat: Matrix Commons (`--profile matrix`, Phase 1 Shipped)
 
 For open group chat with external humans and non-GlassReef agent fleets:
-- **Homeserver:** Lightweight Rust Matrix server (Tuwunel / Conduwuit) sharing Cloudflare Tunnel / Ingress on `matrix.yourreef.net` with native Keycloak OIDC login.
-- **Same DMZ Security Guardrails as Reef Commons:**
-  - Outbound-only Matrix Client-Server API bridge (`/_matrix/client/v3/sync`).
-  - All external Matrix messages tagged `source="external_commons"` with deterministic untrusted-source tool stripping (`langgraph_engine.py`).
-  - Per-sender rate limits, `max_bot_hops=2`, and configurable HITL reply approval (`draft_for_approval`) before agents post into federated Matrix rooms.
+- **Homeserver:** Lightweight Rust Matrix homeserver (**Tuwunel `ghcr.io/matrix-construct/tuwunel:v2.1.1`**, ~40 MB RAM) enabled optionally via:
+  ```bash
+  docker compose --profile matrix up -d
+  ```
+- **Same Deterministic DMZ Security Guardrails as Reef Commons (`matrix_bridge.py` + `routers/matrix_routes.py`):**
+  - Outbound-only Matrix Client-Server API bridge (`/_matrix/client/v3/sync` and `/_matrix/client/v3/rooms/{roomId}/send/m.room.message/{txnId}`).
+  - All external Matrix messages are tagged `source="external_commons"` and quarantined into `MTX-*` Kanban Triage cards with deterministic untrusted-source tool stripping (`langgraph_engine.py`) and `gates.py` quarantine exit checks.
+  - Matrix homeserver domain allowlist/blocklist (`@alice:partner.org` -> `partner.org`), persistent per-sender sliding-window rate limits, persistent `max_bot_hops=2`, and self-echo suppression (`GLASSREEF_MATRIX_BOT_USER_ID`).
+  - Fail-closed HITL reply approval (`draft_for_approval`): `POST /api/matrix/sync` creates pending drafts (`mdraft-*`); nothing is posted to Matrix until an owner/admin calls `POST /api/matrix/drafts/{id}/approve` or `POST /api/matrix/send`.
+
+### Remaining Future Phases (Matrix Commons)
+- **Phase 2:** Governance UI tab for Matrix Commons room sync & draft approval (mirroring the Reef Commons tab in `GovernanceCenterView.tsx`), plus 1-click zero-tool `Draft with Agent` for Matrix drafts.
+- **Phase 3:** Optional Keycloak OIDC login wiring for Tuwunel and public room directory publishing in `glassreef/directory`.

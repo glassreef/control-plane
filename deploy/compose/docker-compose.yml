@@ -118,6 +118,9 @@ services:
       GLASSREEF_COMMONS_URL: ${GLASSREEF_COMMONS_URL:-}
       GLASSREEF_COMMONS_TOKEN: ${GLASSREEF_COMMONS_TOKEN:-}
       GLASSREEF_COMMONS_REPLY_MODE: ${GLASSREEF_COMMONS_REPLY_MODE:-draft_for_approval}
+      GLASSREEF_MATRIX_URL: ${GLASSREEF_MATRIX_URL:-}
+      GLASSREEF_MATRIX_TOKEN: ${GLASSREEF_MATRIX_TOKEN:-}
+      GLASSREEF_MATRIX_BOT_USER_ID: ${GLASSREEF_MATRIX_BOT_USER_ID:-}
     ports:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8080:8080"
     volumes:
@@ -260,9 +263,28 @@ services:
     volumes:
       - gotosocial_storage:/gotosocial/storage
 
+  # Optional Tier-1 DMZ Federated Group Chat (Matrix Commons): `docker compose --profile matrix up -d`
+  tuwunel:
+    image: ghcr.io/matrix-construct/tuwunel:v2.1.1
+    profiles: ["matrix"]
+    restart: unless-stopped
+    environment:
+      TUWUNEL_SERVER_NAME: ${GLASSREEF_MATRIX_HOST:-localhost}
+      TUWUNEL_DATABASE_PATH: /var/lib/tuwunel
+      TUWUNEL_PORT: "6167"
+      TUWUNEL_ADDRESS: "0.0.0.0"
+      TUWUNEL_ALLOW_REGISTRATION: "false"
+      TUWUNEL_ALLOW_FEDERATION: ${GLASSREEF_MATRIX_FEDERATION:-true}
+      TUWUNEL_TRUSTED_SERVERS: ${GLASSREEF_MATRIX_TRUSTED_SERVERS:-["matrix.org"]}
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8448:6167"
+    volumes:
+      - tuwunel_data:/var/lib/tuwunel
+
 volumes:
   pg_data:
   reef_evidence:
   reef_secrets:
   s3_data:
   gotosocial_storage:
+  tuwunel_data:
