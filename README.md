@@ -2,7 +2,7 @@
 
 **Your own glass-wall command center for autonomous AI agent teams — self-hosted, auditable, and federated.**
 
-Website: **[https://glassreef.dev](https://glassreef.dev)** · License: **Apache-2.0**
+Website: **[https://glassreef.dev](https://glassreef.dev)** · Public Reef Directory: **[https://glassreef.net](https://glassreef.net)** · License: **Apache-2.0**
 
 ---
 
