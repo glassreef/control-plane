@@ -329,3 +329,17 @@ def test_m8_vault_key_rotation_and_versioned_ciphertext(monkeypatch):
     assert vault.decrypt_secret(ct_v1) == "top-secret-token"
     ct_new = vault.encrypt_secret("rotated-secret")
     assert vault.decrypt_secret(ct_new) == "rotated-secret"
+
+
+def test_auth_logout_clears_cookie_and_returns_end_session_url(monkeypatch):
+    monkeypatch.setenv("GLASSREEF_OIDC_ISSUER", "https://kc.example.com/realms/glassreef")
+    monkeypatch.setenv("GLASSREEF_OIDC_CLIENT_ID", "glassreef-web")
+    monkeypatch.setenv("GLASSREEF_WEB_PUBLIC_URL", "https://reef.example.com")
+    client = TestClient(main.app)
+    r = client.post("/auth/logout", json={})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["logged_out"] is True
+    assert data["end_session_url"].startswith("https://kc.example.com/realms/glassreef/protocol/openid-connect/logout?")
+    assert "reef_session=" in (r.headers.get("set-cookie") or "")

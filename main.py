@@ -31,6 +31,7 @@ from auth import (
     exchange_keycloak_code,
     exchange_keycloak_password,
     is_oidc_enabled,
+    oidc_client_id,
     oidc_issuer,
     refresh_keycloak_token,
     resolve_request_auth,
@@ -1184,6 +1185,37 @@ async def auth_native_refresh(request: Request):
     if not refresh_token:
         raise HTTPException(status_code=400, detail="refresh_token is required")
     return await refresh_keycloak_token(refresh_token)
+
+
+@app.post("/auth/logout")
+async def auth_logout(request: Request):
+    """Clear the `reef_session` HttpOnly cookie and return an OIDC end_session_endpoint URL if configured."""
+    import urllib.parse
+
+    body = await _safe_json_body(request)
+    requested_redirect = str(body.get("post_logout_redirect_uri") or "").strip()
+    end_session_url: str | None = None
+    if is_oidc_enabled():
+        iss = oidc_issuer()
+        if iss:
+            params: dict[str, str] = {"client_id": oidc_client_id()}
+            post_logout = (
+                requested_redirect
+                if (requested_redirect and _is_allowed_client_redirect(requested_redirect))
+                else (os.getenv("GLASSREEF_WEB_PUBLIC_URL") or WEB_PUBLIC_URL or "").strip()
+            )
+            if post_logout:
+                params["post_logout_redirect_uri"] = post_logout
+            end_session_url = f"{iss}/protocol/openid-connect/logout?{urllib.parse.urlencode(params)}"
+    resp = JSONResponse({"ok": True, "logged_out": True, "end_session_url": end_session_url})
+    resp.delete_cookie(
+        key="reef_session",
+        path="/",
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+    return resp
 
 
 @app.get("/api/spike/state")
