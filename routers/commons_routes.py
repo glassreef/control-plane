@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from audit import record_audit_event
 from commons_bridge import (
+    generate_commons_agent_draft,
     get_commons_base_url,
     get_commons_federation_mode,
     get_commons_reply_mode,
@@ -65,6 +66,22 @@ async def api_commons_sync(request: Request):
     notifs = await poll_commons_mentions(base_url=base_url, access_token=token, since_id=since_id)
     results = [ingest_commons_notification(tenant_id, n, target_profile=target_profile) for n in notifs]
     return {"ok": True, "fetched": len(notifs), "results": results}
+
+
+@router.post("/api/commons/drafts/{draft_id}/generate")
+async def api_commons_generate_draft(draft_id: str, request: Request):
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    actor_id = getattr(request.state, "auth", None).user_id if getattr(request.state, "auth", None) else "operator"
+    try:
+        draft = await generate_commons_agent_draft(tenant_id, draft_id, actor_id=actor_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Agent draft generation failed: {exc}") from exc
+    return {"ok": True, "draft": draft}
 
 
 @router.post("/api/commons/drafts/{draft_id}/approve")

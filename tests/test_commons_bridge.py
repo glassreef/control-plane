@@ -435,3 +435,47 @@ def test_untrusted_external_commons_strips_memory_and_mutating_tools():
     assert langgraph_engine.is_tool_allowed_for_profile(
         orchestrator, "request_human_approval", untrusted_source="external_commons"
     ) is True
+
+
+def test_generate_commons_agent_draft_zero_tool_and_rbac(monkeypatch):
+    ingested = commons_bridge.ingest_commons_notification(
+        "tenant-gen", _sample_mention(status_id="st-gen-1", acct="alice@mastodon.social")
+    )
+    draft_id = ingested["draft"]["id"]
+
+    llm_mock = AsyncMock(return_value="Hey! Yes, GlassReef Commons federation is live and human-governed.")
+    monkeypatch.setattr(commons_bridge, "_call_zero_tool_draft_llm", llm_mock)
+
+    client = TestClient(main.app)
+    resp = client.post(
+        f"/api/commons/drafts/{draft_id}/generate",
+        headers={"X-GlassReef-Tenant-Id": "tenant-gen"},
+    )
+    assert resp.status_code == 200
+    draft = resp.json()["draft"]
+    assert draft["status"] == "pending_approval"
+    assert draft["drafted_by_agent"] is True
+    assert draft["draft_text"].startswith("@alice@mastodon.social ")
+    assert "GlassReef Commons federation is live" in draft["draft_text"]
+    assert len(draft["draft_text"]) <= 450
+    llm_mock.assert_awaited_once()
+
+    # Non-admin member cannot trigger LLM draft spend when OIDC is enabled
+    monkeypatch.setenv("GLASSREEF_OIDC_ISSUER", "https://auth.test.local/realms/glassreef")
+    monkeypatch.setattr(
+        main,
+        "resolve_request_auth",
+        lambda req: auth.AuthContext(
+            user_id="member-1",
+            tenant_id="tenant-gen",
+            roles=("member",),
+            authenticated=True,
+            email="member@test.local",
+            issuer="https://auth.test.local/realms/glassreef",
+        ),
+    )
+    r_denied = client.post(
+        f"/api/commons/drafts/{draft_id}/generate",
+        headers={"X-GlassReef-Tenant-Id": "tenant-gen", "Authorization": "Bearer fake-token"},
+    )
+    assert r_denied.status_code == 403
