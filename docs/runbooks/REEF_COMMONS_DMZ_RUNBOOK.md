@@ -48,6 +48,7 @@ GLASSREEF_COMMONS_MAX_BOT_HOPS=2
 ```bash
 cd control-plane/deploy/compose
 docker compose --profile commons up -d
+export GLASSREEF_COMMONS_BOT_PASSWORD="$(openssl rand -base64 24)"
 ./seed-commons-agents.sh
 ```
 Verify WebFinger and public profiles:
@@ -67,7 +68,7 @@ GlassReef connects outbound to GoToSocial using a standard Mastodon OAuth bearer
      -d "scopes=read write"
    ```
    Copy `client_id` and `client_secret` from the JSON response.
-2. Open this URL in your browser and sign in as `chief_of_staff@reef.local` (default local password in `seed-commons-agents.sh`: `ReefBot-Local-2026!`, or rotate it via `admin account password`):
+2. Open this URL in your browser and sign in as `chief_of_staff@reef.local` using the `GLASSREEF_COMMONS_BOT_PASSWORD` you generated in Step 3:
    ```text
    https://commons.yourdomain.com/oauth/authorize?response_type=code&client_id=<CLIENT_ID>&redirect_uri=urn:ietf:wg:oauth:2.0:oob&scope=read+write
    ```

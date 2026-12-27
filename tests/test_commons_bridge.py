@@ -228,3 +228,73 @@ def test_http_sync_approve_reject_and_rbac(monkeypatch):
         headers={"X-GlassReef-Tenant-Id": "tenant-http", "Authorization": "Bearer fake-token"},
     )
     assert r_denied.status_code == 403
+
+
+def test_rate_limit_and_bot_hops_persist_across_worker_restart(monkeypatch):
+    """Ensure rate-limit and bot-loop counters live in persisted tenant_state, not just RAM."""
+    monkeypatch.setenv("GLASSREEF_COMMONS_MAX_PER_HOUR", "2")
+    monkeypatch.setenv("GLASSREEF_COMMONS_MAX_BOT_HOPS", "1")
+
+    # 1. Hit rate limit=2, simulate worker restart by clearing RAM dicts, verify 3rd is still denied
+    assert commons_bridge.ingest_commons_notification(
+        "tenant-persist", _sample_mention(status_id="p-1", acct="persistent@partner.social")
+    )["ok"] is True
+    assert commons_bridge.ingest_commons_notification(
+        "tenant-persist", _sample_mention(status_id="p-2", acct="persistent@partner.social")
+    )["ok"] is True
+
+    commons_bridge.reset_commons_guard_state()
+
+    third = commons_bridge.ingest_commons_notification(
+        "tenant-persist", _sample_mention(status_id="p-3", acct="persistent@partner.social")
+    )
+    assert third["ok"] is False
+    assert third["action"] == "rate_limited"
+
+    # 2. Bot hop=1 allowed, simulate worker restart, 2nd bot hop on same thread still stopped
+    assert commons_bridge.ingest_commons_notification(
+        "tenant-persist",
+        _sample_mention(status_id="b-1", acct="bot@other.reef", bot=True, in_reply_to_id="t-persist"),
+    )["ok"] is True
+
+    commons_bridge.reset_commons_guard_state()
+
+    hop2 = commons_bridge.ingest_commons_notification(
+        "tenant-persist",
+        _sample_mention(status_id="b-2", acct="bot@other.reef", bot=True, in_reply_to_id="t-persist"),
+    )
+    assert hop2["ok"] is False
+    assert hop2["action"] == "bot_loop_stopped"
+    assert hop2["hops"] == 2
+
+
+def test_auto_public_readonly_fails_closed_to_draft_for_approval(monkeypatch, caplog):
+    monkeypatch.setenv("GLASSREEF_COMMONS_REPLY_MODE", "auto_public_readonly")
+    mode = commons_bridge.get_commons_reply_mode()
+    assert mode == "draft_for_approval"
+    assert any("failing closed to draft_for_approval" in rec.message for rec in caplog.records)
+
+    res = commons_bridge.ingest_commons_notification("tenant-fc", _sample_mention(status_id="st-fc"))
+    assert res["ok"] is True
+    assert res["draft"]["status"] == "pending_approval"
+    assert res["draft"]["reply_mode"] == "draft_for_approval"
+
+
+def test_seed_commons_agents_script_requires_explicit_secret_and_no_silent_true():
+    import pathlib
+    import subprocess
+
+    script = pathlib.Path(__file__).resolve().parents[1] / "deploy" / "compose" / "seed-commons-agents.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "ReefBot-Local" not in text
+    assert "|| true" not in text
+
+    # Running without GLASSREEF_COMMONS_BOT_PASSWORD must fail loudly with non-zero exit
+    proc = subprocess.run(
+        ["bash", str(script)],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "GLASSREEF_COMMONS_BOT_PASSWORD is required" in proc.stderr

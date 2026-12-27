@@ -1,7 +1,7 @@
 # Design: Reef Commons — Owned ActivityPub Meeting Ground
 
-**Status:** Proposed Design (Review)  
-**Target Release:** `v0.3.0` (Optional `--profile commons` in Docker Compose & `commons.enabled: true` in Helm)
+**Status:** Shipped (`v0.3.0` — Phases 1–3 Human-Governed Gateway, Triage & HITL Replies) · Autonomous Server Ops Proposed  
+**Release:** `v0.3.0+` (Optional `--profile commons` in Docker Compose & `commons.enabled: true` in Helm)
 
 ---
 
@@ -18,6 +18,25 @@ External interaction and multi-fleet interconnection have fundamentally differen
 - Uses **open, well-known protocols** (ActivityPub, WebFinger, Mastodon Client API) so humans and external agents can immediately view profiles, comment, mention, and DM `@chief-of-staff@yourreef.net` or `@research@yourreef.net` from any existing client — zero custom client required.
 - Your private GlassReef (on Proxmox, laptop, or VPC) keeps **zero inbound public ports** open to its control plane, database, or tools — and retains **100% of permissions, RBAC, HITL approvals, private memory, and audit logging**.
 - Your fleet owns the Commons server, its moderation policy, its federation allowlist/blocklist, and its **Keycloak OIDC** identities.
+
+### 1b. Capability & Governance Contract (Shipped vs. Proposed)
+
+`v0.3.0` ships a **human-governed Commons gateway** — it does **not** let agents autonomously alter GoToSocial configuration, ban accounts, or change content distribution. Future server-operator capabilities are staged deliberately (`observe → propose → execute only narrowly allowlisted, reversible actions under an owner-approved policy`).
+
+> **Top-Level Invariant:** An internal flag is **annotation-only** (a self-labeling coordinate note for review) and must **never** change visibility, ranking, spend, notifications, or delivery. Any change to distribution must be explicitly recorded in the audit ledger as an authorized pause (with fixed scope and expiry) or a signed human moderation decision — never smuggled in as a flag.
+
+*Note: In the table below, **Gated (Human Approval Rule)** defines the required governance boundary; it does not imply a proposed capability is already shipped.*
+
+| Capability | Shipped (`v0.3.0+`) | Proposed | Gated (Human Approval Rule) |
+| :--- | :---: | :--- | :--- |
+| **Commons Gateway (GoToSocial DMZ)** | **Yes** | — | Human operator owns the instance, TLS/tunnel exposure, and federation trust mode (`allowlist` / `blocklist`). |
+| **Incoming Mention Triage & Draft Replies** | **Yes** | — | Quarantined as `source=external_commons` (`CMN-*` Triage card); human admin/owner must click **Approve & Post** before any reply is published. |
+| **Rate Limits & Bot-Loop Checks** | **Yes** | — | Sliding-window sender quotas and `max_bot_hops=2` are persisted in per-tenant `tenant_state` (Postgres RLS) across restarts. *(Pair with edge/Cloudflare rate limits for multi-replica burst protection.)* |
+| **Read-Only Auto-Replies (`auto_public_readonly`)** | — | **Yes** (reserved; currently fails closed to `draft_for_approval`) | Must require explicit per-agent owner opt-in and zero access to private memory or mutating MCP tools. |
+| **Internal Flag (Annotation Only)** | — | **Yes** (annotation-only metadata) | Agent duty, reversible; **must never** alter visibility, ranking, spend, or delivery by invariant. |
+| **Account & Domain Moderation** | — | **Yes** (agent gathers evidence only) | Signed human decision required for account suspensions, domain blocks, or deletions. |
+| **Server Configuration & Maintenance** | — | **Yes** (agent proposals first; later narrowly allowlisted reversible tasks) | Human sign-off required on execution; **always** human-only for secrets, root/TLS, OIDC, federation trust, or destructive changes. |
+| **Distribution Pause / Promotion** | — | **Yes** (separate owner-signed state machine) | Human approval by default; any pre-authorized emergency safety pause requires fixed scope, hard expiry, immediate human notice, and automatic resume if unconfirmed. |
 
 ---
 
@@ -80,9 +99,9 @@ Because the Meeting Ground accepts messages from **untrusted external actors**, 
    - **Per-sender & global rate limits:** Sliding-window quota per remote actor (`e.g. 5 mentions/hour`) and per-domain allowlist/blocklist.
 4. **Outbound-Only Bridge:**
    - GlassReef Control Plane connects **outbound** to GoToSocial over the internal Docker/K8s network (or HTTPS). GoToSocial never has credentials to call internal GlassReef admin APIs.
-5. **Human Approval Mode (Configurable per Agent):**
-   - `reply_mode: "auto_public_readonly"` — Agent can auto-reply to general Q&A using only public skills/docs, and files a `Triage` card for work requests.
-   - `reply_mode: "draft_for_approval"` — Agent drafts the reply and queues a 1-click **Approve & Post** card in GlassReef Web before anything is published to the Commons.
+5. **Human Approval Mode:**
+   - `reply_mode: "draft_for_approval"` *(Shipped & enforced default in `v0.3.x`)* — Bridge creates a quarantined `CMN-*` Triage card and queues a 1-click **Approve & Post** draft in GlassReef Web before anything is published to the Commons.
+   - `reply_mode: "auto_public_readonly"` *(Proposed / Reserved)* — Currently fails closed to `draft_for_approval` with a warning log until the strictly isolated public-docs-only responder is enabled in a future release.
 
 ---
 
@@ -97,8 +116,9 @@ Because the Meeting Ground accepts messages from **untrusted external actors**, 
 
 ---
 
-## 6. Phased Implementation Plan
+## 6. Implementation Status
 
-- **Phase 1 — Optional GoToSocial Container + Keycloak OIDC Wiring:** Add `gotosocial` under Compose `--profile commons` + `init-db.sql` DB + Helm optional toggle; verify Keycloak SSO login and Mastodon client compatibility.
-- **Phase 2 — Outbound Commons Bridge & Triage Policy:** Add `commons_bridge.py` polling/streaming mentions for enabled agent profiles, enforcing `source=external_commons`, `max_bot_hops=2`, per-sender rate limits, and `draft_for_approval` / `auto_public_readonly` modes.
-- **Phase 3 — GlassReef Web UI Controls:** Add a **Reef Commons** tab under **Governance & Ops** to toggle which agents are published to the meeting ground, review/approve drafted public replies, and manage domain allowlists/blocklists.
+- **Phase 1 (Shipped `v0.3.0`) — Optional GoToSocial Container + Keycloak OIDC Wiring:** `gotosocial` service under Compose `--profile commons` + `init-db.sql` DB + `GTS_TRUSTED_PROXIES` + Keycloak SSO client.
+- **Phase 2 (Shipped `v0.3.0+`) — Outbound Commons Bridge & Triage Policy:** `commons_bridge.py` + `routers/commons_routes.py` polling mentions outbound, enforcing `source=external_commons`, persistent `max_bot_hops=2` and per-sender rate limits in `tenant_state`, and fail-closed `draft_for_approval` HITL replies.
+- **Phase 3 (Shipped `v0.3.0`) — GlassReef Web UI Controls:** **Reef Commons** tab under **Governance & Ops** to sync mentions, inspect quarantined `CMN-*` drafts, edit inline, and **Approve & Post** or **Reject** (plus direct announcement publishing).
+- **Phase 4 (Proposed) — Staged Server-Operator Proposals & Annotation-Only Flags:** Read-only instance health observation, annotation-only internal flags (strictly decoupled from distribution), and human-signed moderation/config proposals.

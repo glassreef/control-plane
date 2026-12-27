@@ -17,6 +17,7 @@ Security guardrails enforced here:
 from __future__ import annotations
 
 import html
+import logging
 import os
 import re
 import secrets
@@ -29,6 +30,8 @@ import httpx
 
 from audit import record_audit_event
 from state_store import store
+
+logger = logging.getLogger("reef.commons_bridge")
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -47,8 +50,20 @@ def is_commons_configured() -> bool:
 
 
 def get_commons_reply_mode() -> str:
+    """Return active reply mode.
+
+    In v0.3.x, `draft_for_approval` is the only shipped reply mode. Setting
+    `auto_public_readonly` logs an explicit warning and fails closed to
+    `draft_for_approval` so operators never assume unimplemented auto-posting.
+    """
     mode = (os.getenv("GLASSREEF_COMMONS_REPLY_MODE") or "draft_for_approval").strip().lower()
-    return mode if mode in {"draft_for_approval", "auto_public_readonly"} else "draft_for_approval"
+    if mode == "auto_public_readonly":
+        logger.warning(
+            "GLASSREEF_COMMONS_REPLY_MODE=auto_public_readonly is reserved/unimplemented in v0.3.x; "
+            "failing closed to draft_for_approval."
+        )
+        return "draft_for_approval"
+    return "draft_for_approval"
 
 
 def get_commons_federation_mode() -> str:
@@ -100,42 +115,69 @@ def is_remote_domain_allowed(acct: str) -> tuple[bool, str]:
     return True, "domain_allowed"
 
 
-def check_commons_rate_limit(sender_acct: str) -> tuple[bool, int]:
-    """Sliding-window rate limit per remote sender (bounded memory)."""
+def check_commons_rate_limit(
+    sender_acct: str,
+    *,
+    commons_state: dict[str, Any] | None = None,
+) -> tuple[bool, int]:
+    """Sliding-window rate limit per remote sender.
+
+    When `commons_state` is provided (standard path in `ingest_commons_notification`),
+    epoch timestamps are persisted in `commons_state["rate_limits"]` so limits survive
+    process restarts and share state across Postgres-backed workers.
+    """
     max_req = max(1, int(os.getenv("GLASSREEF_COMMONS_MAX_PER_HOUR", "5")))
     window_sec = max(10, int(os.getenv("GLASSREEF_COMMONS_RATE_WINDOW_SEC", "3600")))
     key = (sender_acct or "unknown").strip().lower()
-    now = time.monotonic()
+    now = time.time()
     cutoff = now - window_sec
 
     with _RATE_LOCK:
-        if len(_SENDER_TIMESTAMPS) > 1000:
-            stale = [k for k, vals in _SENDER_TIMESTAMPS.items() if not vals or vals[-1] <= cutoff]
+        store_map: dict[str, list[float]] = (
+            commons_state.setdefault("rate_limits", {})
+            if commons_state is not None
+            else _SENDER_TIMESTAMPS
+        )
+        if len(store_map) > 1000:
+            stale = [k for k, vals in store_map.items() if not vals or float(vals[-1]) <= cutoff]
             for sk in stale:
-                _SENDER_TIMESTAMPS.pop(sk, None)
-            while len(_SENDER_TIMESTAMPS) > 5000:
-                _SENDER_TIMESTAMPS.pop(next(iter(_SENDER_TIMESTAMPS)))
+                store_map.pop(sk, None)
+            while len(store_map) > 5000:
+                store_map.pop(next(iter(store_map)))
 
-        bucket = [ts for ts in _SENDER_TIMESTAMPS.get(key, []) if ts > cutoff]
+        bucket = [float(ts) for ts in store_map.get(key, []) if float(ts) > cutoff]
         if len(bucket) >= max_req:
             retry_after = max(1, int(window_sec - (now - bucket[0])) + 1)
-            _SENDER_TIMESTAMPS[key] = bucket
+            store_map[key] = bucket
             return False, retry_after
         bucket.append(now)
-        _SENDER_TIMESTAMPS[key] = bucket
+        store_map[key] = bucket
     return True, 0
 
 
-def check_bot_loop_guard(thread_key: str, *, sender_is_bot: bool) -> tuple[bool, int]:
-    """Prevent infinite bot-to-bot reply loops by capping consecutive bot hops per thread."""
+def check_bot_loop_guard(
+    thread_key: str,
+    *,
+    sender_is_bot: bool,
+    commons_state: dict[str, Any] | None = None,
+) -> tuple[bool, int]:
+    """Prevent infinite bot-to-bot reply loops by capping consecutive bot hops per thread.
+
+    Persists hop counts in `commons_state["thread_bot_hops"]` when `commons_state` is passed.
+    """
     if not sender_is_bot:
         return True, 0
     max_hops = max(0, int(os.getenv("GLASSREEF_COMMONS_MAX_BOT_HOPS", "2")))
     with _RATE_LOCK:
-        if len(_THREAD_BOT_HOPS) > 2000:
-            _THREAD_BOT_HOPS.pop(next(iter(_THREAD_BOT_HOPS)))
-        hops = _THREAD_BOT_HOPS.get(thread_key, 0) + 1
-        _THREAD_BOT_HOPS[thread_key] = hops
+        hop_map: dict[str, int] = (
+            commons_state.setdefault("thread_bot_hops", {})
+            if commons_state is not None
+            else _THREAD_BOT_HOPS
+        )
+        if len(hop_map) > 2000:
+            hop_map.pop(next(iter(hop_map)))
+        hops = int(hop_map.get(thread_key, 0)) + 1
+        hop_map[thread_key] = hops
         return (hops <= max_hops), hops
 
 
@@ -204,9 +246,26 @@ def ingest_commons_notification(
         )
         return {"ok": False, "action": "blocked_domain", "reason": domain_reason}
 
-    # 2. Per-sender sliding-window rate limit
-    rate_ok, retry_after = check_commons_rate_limit(sender_acct)
+    state = store.load(tenant_id=tenant_id)
+    commons_state = state.setdefault(
+        "commons",
+        {"last_notification_id": None, "drafts": [], "rate_limits": {}, "thread_bot_hops": {}},
+    )
+    commons_state.setdefault("rate_limits", {})
+    commons_state.setdefault("thread_bot_hops", {})
+
+    # Deduplicate already-ingested status_id before charging rate-limit / bot-hop budgets
+    existing_draft = next(
+        (d for d in commons_state.get("drafts", []) if d.get("in_reply_to_id") == status_id),
+        None,
+    )
+    if existing_draft:
+        return {"ok": True, "action": "duplicate", "draft": existing_draft}
+
+    # 2. Persistent per-sender sliding-window rate limit
+    rate_ok, retry_after = check_commons_rate_limit(sender_acct, commons_state=commons_state)
     if not rate_ok:
+        store.save(state, tenant_id=tenant_id)
         record_audit_event(
             tenant_id=tenant_id,
             actor_type="external_commons",
@@ -218,9 +277,12 @@ def ingest_commons_notification(
         )
         return {"ok": False, "action": "rate_limited", "retry_after": retry_after}
 
-    # 3. Bot-to-bot loop prevention
-    loop_ok, hops = check_bot_loop_guard(thread_key, sender_is_bot=sender_is_bot)
+    # 3. Persistent bot-to-bot loop prevention
+    loop_ok, hops = check_bot_loop_guard(
+        thread_key, sender_is_bot=sender_is_bot, commons_state=commons_state
+    )
     if not loop_ok:
+        store.save(state, tenant_id=tenant_id)
         record_audit_event(
             tenant_id=tenant_id,
             actor_type="external_commons",
@@ -239,17 +301,6 @@ def ingest_commons_notification(
         plain_text=plain_text,
         sender_is_bot=sender_is_bot,
     )
-
-    state = store.load(tenant_id=tenant_id)
-    commons_state = state.setdefault("commons", {"last_notification_id": None, "drafts": []})
-
-    # Deduplicate already-ingested status_id
-    existing_draft = next(
-        (d for d in commons_state.get("drafts", []) if d.get("in_reply_to_id") == status_id),
-        None,
-    )
-    if existing_draft:
-        return {"ok": True, "action": "duplicate", "draft": existing_draft}
 
     # Create quarantined Triage card on primary board
     boards = state.setdefault("boards", {})
