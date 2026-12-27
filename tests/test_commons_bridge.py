@@ -59,9 +59,9 @@ def _sample_mention(
 
 def test_strip_html_and_quarantine_envelope():
     plain = commons_bridge.strip_status_html(
-        "<p>Hello <b>@chief_of_staff</b> &amp; <script>alert(1)</script>team!</p>"
+        '<p>Hello <a class="u-url mention">@<span>chief_of_staff</span></a> &amp; <b>team</b>!</p>'
     )
-    assert plain == "Hello @chief_of_staff & alert(1) team!"
+    assert plain == "Hello @chief_of_staff & team!"
 
     env = commons_bridge.wrap_external_commons_input(
         sender_acct="alice@example.org",

@@ -34,7 +34,19 @@ from state_store import store
 logger = logging.getLogger("reef.commons_bridge")
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_TAG_RE = re.compile(r"</?(?:p|div|br|li|blockquote|h[1-6])\b[^>]*>", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
+
+
+def strip_status_html(raw_html: str) -> str:
+    """Convert ActivityPub / Mastodon HTML status body into safe plain text without splitting @mentions."""
+    if not raw_html:
+        return ""
+    # Insert spaces only on block/line-break boundaries; strip inline tags (e.g. <span>@</span><span>user</span>) cleanly
+    text = _BLOCK_TAG_RE.sub(" ", raw_html)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
+    return _WS_RE.sub(" ", text).strip()
 
 _RATE_LOCK = threading.Lock()
 _SENDER_TIMESTAMPS: dict[str, list[float]] = {}
@@ -69,15 +81,6 @@ def get_commons_reply_mode() -> str:
 def get_commons_federation_mode() -> str:
     mode = (os.getenv("GLASSREEF_COMMONS_FEDERATION_MODE") or "blocklist").strip().lower()
     return mode if mode in {"allowlist", "blocklist"} else "blocklist"
-
-
-def strip_status_html(raw_html: str) -> str:
-    """Convert ActivityPub / Mastodon HTML status body into safe plain text."""
-    if not raw_html:
-        return ""
-    text = _TAG_RE.sub(" ", raw_html)
-    text = html.unescape(text)
-    return _WS_RE.sub(" ", text).strip()
 
 
 def extract_actor_domain(acct: str) -> str:
