@@ -64,6 +64,7 @@ helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
 ## Documentation
 
 ### For Self-Hosters & Operators
+- **[Day-to-Day User Journeys & Persona Guide](./docs/USER_JOURNEYS.md)** — Walkthroughs for AI enthusiasts, operators, and developers (morning routines, HITL approvals, Reef Commons DMZ, custom YAML blueprints & tracing).
 - **[Self-Hosting & Operations Guide](./docs/SELF_HOSTING.md)** — Deployment modes, API keys & multi-provider LLM setup (Gemini, AgentGateway, OpenAI, Ollama), Proxmox + Cloudflare Tunnel, and Reef Federation.
 - **[Reef Commons Architecture & DMZ Design](./docs/REEF_COMMONS_DESIGN.md)** — Tier-1 ActivityPub DMZ meeting ground (GoToSocial + Keycloak OIDC + outbound HITL bridge) vs. Tier-2 Direct Fleet Peering.
 - **[Docker Compose Stack](./deploy/compose/README.md)** — Local & private LAN/home-lab Compose reference.
