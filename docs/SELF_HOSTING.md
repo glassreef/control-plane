@@ -2,6 +2,11 @@
 
 This guide is for **users and operators** deploying GlassReef using published multi-arch container images (`ghcr.io/glassreef/*`) and pinned official upstream OSS containers. For building from source or contributing code, see [DEVELOPMENT.md](./DEVELOPMENT.md).
 
+> **Ready for Day-2 Operations?** Follow the step-by-step runbooks:
+> - **[Post-Install & Day-2 Checklist](./runbooks/POST_INSTALL_CHECKLIST.md)** (secret rotation, Keycloak RBAC users, backups, upgrades)
+> - **[Public Endpoints & Cloudflare Tunnels](./runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** (public vs. private ports, `cloudflared`, Caddy, Tailscale, K8s Ingress, OAuth callbacks)
+> - **[Reef Commons (DMZ) Setup Runbook](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** (end-to-end GoToSocial & existing Mastodon integration)
+
 ---
 
 ## 1. Deployment Modes

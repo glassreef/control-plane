@@ -66,7 +66,11 @@ helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
 ### For Self-Hosters & Operators
 - **[Day-to-Day User Journeys & Persona Guide](./docs/USER_JOURNEYS.md)** — Walkthroughs for AI enthusiasts, operators, and developers (morning routines, HITL approvals, Reef Commons DMZ, custom YAML blueprints & tracing).
 - **[Self-Hosting & Operations Guide](./docs/SELF_HOSTING.md)** — Deployment modes, API keys & multi-provider LLM setup (Gemini, AgentGateway, OpenAI, Ollama), Proxmox + Cloudflare Tunnel, and Reef Federation.
-- **[Reef Commons Architecture & DMZ Design](./docs/REEF_COMMONS_DESIGN.md)** — Tier-1 ActivityPub DMZ meeting ground (GoToSocial + Keycloak OIDC + outbound HITL bridge) vs. Tier-2 Direct Fleet Peering.
+- **Day-2 Operations Runbooks:**
+  - **[Post-Install & Day-2 Checklist](./docs/runbooks/POST_INSTALL_CHECKLIST.md)** — Rotating default secrets, Keycloak RBAC users, LLM switching, backups, and upgrades.
+  - **[Public Endpoints, Reverse Proxies & Cloudflare Tunnel](./docs/runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** — Exact public vs. private port matrix, `cloudflared` config, Caddy, Tailscale, K8s Ingress, and OAuth callback URLs.
+  - **[Reef Commons (DMZ) End-to-End Setup](./docs/runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** — Step-by-step GoToSocial (`--profile commons`) and existing Mastodon / Akkoma server integration with HITL reply approvals.
+- **[Reef Commons Architecture & DMZ Design](./docs/REEF_COMMONS_DESIGN.md)** — Tier-1 ActivityPub DMZ meeting ground vs. Tier-2 Direct Fleet Peering.
 - **[Docker Compose Stack](./deploy/compose/README.md)** — Local & private LAN/home-lab Compose reference.
 - **[Kubernetes Helm Chart](./deploy/helm/glassreef-stack/README.md)** — OrbStack local K8s and managed cloud profiles (EKS, AKS, GKE).
 
