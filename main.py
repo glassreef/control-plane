@@ -1730,9 +1730,39 @@ async def kanban_update_task(task_id: str, request: Request, board: str = Query(
     for t in b["tasks"]:
         if t["id"].upper() == task_id.upper():
             previous_status = str(t.get("status") or "").strip().lower()
+            is_human_admin = (
+                auth_ctx is not None
+                and auth_ctx.authenticated
+                and getattr(auth_ctx, "actor_type", "human") == "human"
+                and bool({"owner", "admin"}.intersection(auth_ctx.roles or ()))
+            )
             if body.get("human_triaged") is True:
                 _require_tenant_admin(request)
                 t["human_triaged"] = True
+            elif (
+                is_human_admin
+                and previous_status == "triage"
+                and str(t.get("source") or "").strip().lower() == "external_commons"
+                and "status" in body
+                and body["status"] is not None
+                and str(body["status"]).strip().lower() != "triage"
+            ):
+                # Human owner/admin explicitly dragging a quarantined card out of Triage in the UI
+                # constitutes human triage; agents and non-admin members remain blocked by gates.py.
+                t["human_triaged"] = True
+                t["human_triaged_by"] = str(sponsor_sub or auth_ctx.user_id)
+                record_audit_event(
+                    tenant_id=tenant_id,
+                    actor_type="human",
+                    actor_id=str(sponsor_sub or auth_ctx.user_id),
+                    sponsor_sub=getattr(auth_ctx, "subject", None),
+                    event_type="kanban.quarantine.human_triaged",
+                    target=f"triage->{body['status']}",
+                    risk_tier="write",
+                    decision="allow",
+                    card_id=t["id"],
+                    metadata={"source": "external_commons"},
+                )
             if "status" in body and body["status"] is not None:
                 force_override = bool(body.get("force_override", False))
                 if force_override:
