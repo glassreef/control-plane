@@ -104,6 +104,25 @@
       ],
       "webOrigins": ["+"],
       "defaultClientScopes": ["profile", "email", "basic", "roles"]
+    },
+    {
+      "clientId": "tuwunel",
+      "name": "GlassReef Matrix Commons (Tuwunel)",
+      "description": "OIDC client for the owned Matrix Commons (Tuwunel) DMZ federated group chat homeserver.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "reef-local-tuwunel-oidc-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8448/_matrix/client/v3/login/sso/redirect*",
+        "http://127.0.0.1:8448/_matrix/client/v3/login/sso/redirect*",
+        "https://matrix.k8s.orb.local/_matrix/client/v3/login/sso/redirect*"
+      ],
+      "webOrigins": ["+"],
+      "defaultClientScopes": ["profile", "email", "basic", "roles"]
     }
   ]
 }

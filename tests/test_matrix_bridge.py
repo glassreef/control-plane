@@ -83,6 +83,14 @@ def test_matrix_ingest_quarantines_and_deduplicates(monkeypatch):
     )
     assert self_res["action"] == "ignored_self_echo"
 
+    # Tuwunel / Conduit server notices ignored so they never pollute HITL queue
+    srv_res = matrix_bridge.ingest_matrix_event(
+        "reef-default",
+        "!admin:localhost",
+        _sample_matrix_event(event_id="$srv1", sender="@conduit:localhost", body="Thank you for trying out tuwunel!"),
+    )
+    assert srv_res["action"] == "ignored_server_notice"
+
     # Non-message event ignored
     join_res = matrix_bridge.ingest_matrix_event(
         "reef-default",

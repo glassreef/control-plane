@@ -93,6 +93,22 @@ def is_matrix_domain_allowed(sender_mxid: str) -> tuple[bool, str]:
     return True, "domain_allowed"
 
 
+def is_matrix_server_notice_sender(sender_mxid: str) -> bool:
+    """Ignore internal Matrix homeserver notice/admin accounts (e.g. Tuwunel `@conduit:<host>`)."""
+    clean = (sender_mxid or "").strip().lower()
+    if not clean:
+        return False
+    localpart = clean.lstrip("@").split(":", 1)[0]
+    if localpart in {"conduit", "tuwunel", "server"}:
+        return True
+    extra = {
+        s.strip().lower()
+        for s in os.getenv("GLASSREEF_MATRIX_IGNORED_SENDERS", "").split(",")
+        if s.strip()
+    }
+    return clean in extra or localpart in extra
+
+
 def is_matrix_sender_bot(event: dict[str, Any]) -> bool:
     """Heuristically identify external Matrix bot events (explicit flag or notice msgtype)."""
     content = event.get("content") or {}
@@ -151,6 +167,9 @@ def ingest_matrix_event(
     own_mxid = (bot_user_id or get_matrix_bot_user_id()).strip()
     if own_mxid and sender_mxid.lower() == own_mxid.lower():
         return {"ok": True, "action": "ignored_self_echo"}
+
+    if is_matrix_server_notice_sender(sender_mxid):
+        return {"ok": True, "action": "ignored_server_notice", "sender": sender_mxid}
 
     content = event.get("content") or {}
     body_text = str(content.get("body") or "").strip()
