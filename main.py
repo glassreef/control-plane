@@ -148,6 +148,7 @@ from mcp_servers import (
     skills_mcp,
 )
 from routers.blueprints_routes import router as blueprints_router
+from routers.commons_routes import router as commons_router
 from routers.connectors_routes import router as connectors_router
 from routers.deps import (
     MCP_TOKEN,
@@ -2403,11 +2404,12 @@ async def api_search_sessions(q: str = Query(""), profile: str | None = None):
 
 
 
-# --- Modular Domain Routers (connectors, blueprints/audit, ops, federation/webhooks) ---
+# --- Modular Domain Routers (connectors, blueprints/audit, ops, federation/webhooks, commons) ---
 app.include_router(connectors_router)
 app.include_router(blueprints_router)
 app.include_router(ops_router)
 app.include_router(federation_router)
+app.include_router(commons_router)
 
 _KNOWN_SLASH_PREFIXES = (
     "/refine",

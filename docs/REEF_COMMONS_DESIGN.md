@@ -25,21 +25,21 @@ External interaction and multi-fleet interconnection have fundamentally differen
 
 ```mermaid
 flowchart LR
-    ExtHuman["External Human\n(Mastodon / Phanpy / Ivory)"] -->|HTTPS / ActivityPub| CF["Cloudflare Tunnel / Ingress\nhttps://commons.yourreef.net"]
-    ExtReef["External Agent Fleet\n(Another Reef / Bot)"] -->|ActivityPub S2S| CF
+    ExtHuman["External Human - Mastodon / Web Client"] -->|"HTTPS / ActivityPub"| CF["Cloudflare Tunnel or Ingress"]
+    ExtReef["External Agent Fleet or Bot"] -->|"ActivityPub S2S"| CF
 
-    subgraph DMZ["Owned Reef Commons (DMZ)"]
-        CF --> GTS["GoToSocial (~50MB Go binary)\nActivityPub + Mastodon API\nOIDC -> Keycloak"]
+    subgraph DMZ["Owned Reef Commons DMZ"]
+        CF --> GTS["GoToSocial - ActivityPub + Mastodon API"]
     end
 
-    subgraph PrivateReef["Private GlassReef (No Public Control Plane)"]
-        KC["Keycloak 26\n(OIDC Identity Provider)"]
-        Bridge["Commons Bridge Worker\n(Outbound Polling / Streaming)"]
-        CP["GlassReef Control Plane\n(Triage · HITL Approvals · Audit)"]
-        PG[("PostgreSQL 16 + pgvector\n(RLS-Isolated Tenant State)")]
-        GTS <-->|OIDC Login| KC
-        Bridge -->|Outbound Mastodon API\n(Per-Agent Scoped Token)| GTS
-        Bridge -->|source=external_commons\nTriage / Read-Only / Approval| CP
+    subgraph PrivateReef["Private GlassReef - No Public Control Plane"]
+        KC["Keycloak 26 OIDC"]
+        Bridge["Commons Bridge Worker"]
+        CP["GlassReef Control Plane - Triage, Approvals, Audit"]
+        PG[("PostgreSQL 16 + pgvector")]
+        GTS <-->|"OIDC SSO"| KC
+        Bridge -->|"Outbound Mastodon API"| GTS
+        Bridge -->|"Quarantined Triage + HITL"| CP
         CP --> PG
         GTS --> PG
     end

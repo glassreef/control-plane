@@ -1,0 +1,230 @@
+"""Unit & HTTP tests for Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial) Phase 2 Bridge."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+import auth
+import commons_bridge
+import main
+import routers.commons_routes as commons_routes
+from state_store import store
+
+
+@pytest.fixture(autouse=True)
+def _isolated_commons_env(monkeypatch, tmp_path):
+    for key in (
+        "DATABASE_URL",
+        "GLASSREEF_OIDC_ISSUER",
+        "GLASSREEF_COMMONS_URL",
+        "GLASSREEF_COMMONS_TOKEN",
+        "GLASSREEF_COMMONS_REPLY_MODE",
+        "GLASSREEF_COMMONS_FEDERATION_MODE",
+        "GLASSREEF_COMMONS_ALLOWED_DOMAINS",
+        "GLASSREEF_COMMONS_BLOCKED_DOMAINS",
+        "GLASSREEF_COMMONS_MAX_PER_HOUR",
+        "GLASSREEF_COMMONS_MAX_BOT_HOPS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(store, "_local_path", tmp_path / "state.json")
+    commons_bridge.reset_commons_guard_state()
+    yield
+    commons_bridge.reset_commons_guard_state()
+
+
+def _sample_mention(
+    *,
+    notif_id: str = "notif-1",
+    status_id: str = "st-100",
+    acct: str = "alice@partner.social",
+    bot: bool = False,
+    html_content: str = "<p>@chief_of_staff Can you summarize Q3 roadmap &amp; risks?</p>",
+    in_reply_to_id: str | None = None,
+) -> dict:
+    return {
+        "id": notif_id,
+        "type": "mention",
+        "account": {"acct": acct, "username": acct.split("@")[0], "bot": bot},
+        "status": {
+            "id": status_id,
+            "content": html_content,
+            "visibility": "public",
+            "in_reply_to_id": in_reply_to_id,
+        },
+    }
+
+
+def test_strip_html_and_quarantine_envelope():
+    plain = commons_bridge.strip_status_html(
+        "<p>Hello <b>@chief_of_staff</b> &amp; <script>alert(1)</script>team!</p>"
+    )
+    assert plain == "Hello @chief_of_staff & alert(1) team!"
+
+    env = commons_bridge.wrap_external_commons_input(
+        sender_acct="alice@example.org",
+        status_id="st-1",
+        visibility="public",
+        plain_text=plain,
+        sender_is_bot=True,
+    )
+    assert env["source"] == "external_commons"
+    assert env["trust_tier"] == "untrusted_dmz"
+    assert env["sender_is_bot"] is True
+    assert "UNTRUSTED EXTERNAL COMMONS INPUT" in env["policy_notice"]
+
+
+def test_domain_allowlist_and_blocklist(monkeypatch):
+    # Default blocklist mode allows unlisted domains, blocks listed ones
+    monkeypatch.setenv("GLASSREEF_COMMONS_BLOCKED_DOMAINS", "spam.example, evil.net")
+    assert commons_bridge.is_remote_domain_allowed("alice@good.org")[0] is True
+    assert commons_bridge.is_remote_domain_allowed("bot@evil.net")[0] is False
+    # Local handles always allowed
+    assert commons_bridge.is_remote_domain_allowed("local_user")[0] is True
+
+    # Allowlist mode denies anything outside allowlist
+    monkeypatch.setenv("GLASSREEF_COMMONS_FEDERATION_MODE", "allowlist")
+    monkeypatch.setenv("GLASSREEF_COMMONS_ALLOWED_DOMAINS", "partner.social")
+    assert commons_bridge.is_remote_domain_allowed("alice@partner.social")[0] is True
+    assert commons_bridge.is_remote_domain_allowed("bob@other.social")[0] is False
+
+
+def test_ingest_creates_quarantined_triage_card_and_pending_draft():
+    res = commons_bridge.ingest_commons_notification(
+        "tenant-a", _sample_mention(), target_profile="chief_of_staff"
+    )
+    assert res["ok"] is True
+    assert res["action"] == "queued_for_approval"
+    assert res["card_id"].startswith("CMN-")
+    assert res["draft"]["status"] == "pending_approval"
+    assert res["draft"]["envelope"]["source"] == "external_commons"
+
+    state = store.load(tenant_id="tenant-a")
+    tasks = state["boards"]["glassreef"]["tasks"]
+    card = next(t for t in tasks if t["id"] == res["card_id"])
+    assert card["status"] == "triage"
+    assert card["source"] == "external_commons"
+    assert "Q3 roadmap & risks?" in card["body"]
+
+    # Re-ingesting the same status_id deduplicates cleanly
+    dup = commons_bridge.ingest_commons_notification("tenant-a", _sample_mention())
+    assert dup["ok"] is True
+    assert dup["action"] == "duplicate"
+
+
+def test_bot_loop_guard_caps_at_max_hops(monkeypatch):
+    monkeypatch.setenv("GLASSREEF_COMMONS_MAX_BOT_HOPS", "2")
+    r1 = commons_bridge.ingest_commons_notification(
+        "tenant-a",
+        _sample_mention(status_id="st-b1", acct="bot@other.reef", bot=True, in_reply_to_id="thread-1"),
+    )
+    r2 = commons_bridge.ingest_commons_notification(
+        "tenant-a",
+        _sample_mention(status_id="st-b2", acct="bot@other.reef", bot=True, in_reply_to_id="thread-1"),
+    )
+    r3 = commons_bridge.ingest_commons_notification(
+        "tenant-a",
+        _sample_mention(status_id="st-b3", acct="bot@other.reef", bot=True, in_reply_to_id="thread-1"),
+    )
+    assert r1["ok"] is True
+    assert r2["ok"] is True
+    assert r3["ok"] is False
+    assert r3["action"] == "bot_loop_stopped"
+    assert r3["hops"] == 3
+
+
+def test_per_sender_rate_limit(monkeypatch):
+    monkeypatch.setenv("GLASSREEF_COMMONS_MAX_PER_HOUR", "2")
+    for idx in range(2):
+        ok_res = commons_bridge.ingest_commons_notification(
+            "tenant-a", _sample_mention(status_id=f"st-r{idx}", acct="noisy@partner.social")
+        )
+        assert ok_res["ok"] is True
+    denied = commons_bridge.ingest_commons_notification(
+        "tenant-a", _sample_mention(status_id="st-r2", acct="noisy@partner.social")
+    )
+    assert denied["ok"] is False
+    assert denied["action"] == "rate_limited"
+    assert denied["retry_after"] >= 1
+
+
+def test_http_sync_approve_reject_and_rbac(monkeypatch):
+    monkeypatch.setenv("GLASSREEF_COMMONS_URL", "https://commons.test.local")
+    monkeypatch.setenv("GLASSREEF_COMMONS_TOKEN", "gts-test-token")
+
+    monkeypatch.setattr(
+        commons_routes,
+        "poll_commons_mentions",
+        AsyncMock(return_value=[_sample_mention(status_id="st-http-1")]),
+    )
+    post_mock = AsyncMock(return_value={"id": "st-posted-99", "url": "https://commons.test.local/statuses/99"})
+    monkeypatch.setattr(commons_routes, "post_commons_status", post_mock)
+
+    client = TestClient(main.app)
+
+    # 1. Status endpoint works and reports configured=True
+    r_status = client.get("/api/commons/status", headers={"X-GlassReef-Tenant-Id": "tenant-http"})
+    assert r_status.status_code == 200
+    assert r_status.json()["configured"] is True
+    assert r_status.json()["reply_mode"] == "draft_for_approval"
+
+    # 2. Sync fetches mention and queues a draft for approval
+    r_sync = client.post("/api/commons/sync", json={}, headers={"X-GlassReef-Tenant-Id": "tenant-http"})
+    assert r_sync.status_code == 200
+    body = r_sync.json()
+    assert body["fetched"] == 1
+    draft_id = body["results"][0]["draft"]["id"]
+
+    # 3. Approve draft publishes reply to GoToSocial
+    r_approve = client.post(
+        f"/api/commons/drafts/{draft_id}/approve",
+        json={"text": "@alice@partner.social Approved summary reply!"},
+        headers={"X-GlassReef-Tenant-Id": "tenant-http"},
+    )
+    assert r_approve.status_code == 200
+    assert r_approve.json()["draft"]["status"] == "posted"
+    assert r_approve.json()["posted"]["id"] == "st-posted-99"
+    post_mock.assert_awaited_once()
+
+    # Approving again returns 409
+    r_dup = client.post(
+        f"/api/commons/drafts/{draft_id}/approve",
+        json={},
+        headers={"X-GlassReef-Tenant-Id": "tenant-http"},
+    )
+    assert r_dup.status_code == 409
+
+    # 4. Reject a second draft
+    second = commons_bridge.ingest_commons_notification(
+        "tenant-http", _sample_mention(status_id="st-http-2")
+    )
+    draft2_id = second["draft"]["id"]
+    r_reject = client.post(
+        f"/api/commons/drafts/{draft2_id}/reject",
+        headers={"X-GlassReef-Tenant-Id": "tenant-http"},
+    )
+    assert r_reject.status_code == 200
+    assert r_reject.json()["draft"]["status"] == "rejected"
+
+    # 5. Non-admin member gets 403 on mutating /api/commons/sync when OIDC is enabled
+    monkeypatch.setenv("GLASSREEF_OIDC_ISSUER", "https://auth.test.local/realms/glassreef")
+    monkeypatch.setattr(
+        main,
+        "resolve_request_auth",
+        lambda req: auth.AuthContext(
+            user_id="member-1",
+            tenant_id="tenant-http",
+            roles=("member",),
+            authenticated=True,
+            email="member@test.local",
+            issuer="https://auth.test.local/realms/glassreef",
+        ),
+    )
+    r_denied = client.post(
+        "/api/commons/sync",
+        json={},
+        headers={"X-GlassReef-Tenant-Id": "tenant-http", "Authorization": "Bearer fake-token"},
+    )
+    assert r_denied.status_code == 403
