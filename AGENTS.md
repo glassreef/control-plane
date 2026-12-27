@@ -6,7 +6,7 @@ Python FastAPI + LangGraph multi-agent control plane, 5 Streamable HTTP MCP serv
 
 ## Core Modules
 - **`main.py` + `routers/*.py`:** FastAPI application and modular domain routers (`connectors_routes`, `blueprints_routes`, `ops_routes`, `federation_routes`, `commons_routes`, `deps`).
-- **`gates.py`:** Deterministic Kanban transition guards (`triage` quarantine exit, `ready`/`running` scope, `review` evidence + frozen paths, `done` independent QA `PASS` verdict).
+- **`gates.py`:** Deterministic Kanban transition guards (`triage` quarantine exit, `ready`/`running` scope, `review` evidence + frozen paths, `done` independent QA `PASS` verdict). Applies to every path that sets a card's column: moves, card creation (`evaluate_creation`), and the dispatcher's own status steps in `main.py`.
 - **`langgraph_engine.py` + `llm_adapter.py`:** LangGraph agent execution, per-profile tool allowlists/denylists, HITL approval interrupts, and pluggable Gemini 4 / OpenAI-compatible (`/v1` AgentGateway, OpenAI, Ollama) streaming adapter.
 - **`commons_bridge.py`:** Tier-1 DMZ Reef Commons bridge — HTML stripping, `source="external_commons"` quarantine, persistent per-tenant rate limits & `max_bot_hops=2`, fail-closed `draft_for_approval`, zero-tool `generate_commons_agent_draft()`, and deterministic inert-metadata flag invariants (`attach_internal_flag`, `assert_distribution_transition_authorized`).
 - **`db.py` + `state_store.py` + `audit.py` + `vault.py`:** Postgres `NOBYPASSRLS` tenant isolation, optimistic `state_rev` concurrency, advisory-locked SHA-256 audit hash chains, and Fernet token vault.

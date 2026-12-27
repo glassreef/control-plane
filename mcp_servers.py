@@ -11,7 +11,7 @@ from mcp.types import ToolAnnotations
 
 from db import add_memory_entry, search_memories
 from factory_pipeline import verify_sandbox_run_for_card
-from gates import evaluate_transition
+from gates import evaluate_creation, evaluate_transition
 from routers.deps import now_ms as _now_ms
 from sandbox_jobs import launch_sandbox_job
 from state_store import get_active_sponsor_sub, get_active_tenant_id, store
@@ -90,6 +90,17 @@ def create_card(
         "updated_at": now,
         "comments": [],
     }
+    # Creating a card directly in a later column is a transition into it: same gates as `move_card`.
+    gate = evaluate_creation(task, gate_policy=state.get("gate_policy"))
+    if not gate.allowed:
+        return json.dumps(
+            {
+                "blocked_by_gate": True,
+                "from": "todo",
+                "to": col,
+                "violations": list(gate.violations),
+            }
+        )
     b["tasks"].append(task)
     store.save(state)
     dispatched = False

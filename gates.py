@@ -8,6 +8,10 @@ and `reef_kanban.move_card` (replacing prompt-only guidance):
   and zero `--frozen` path violations.
 - `review -> done`: requires evidence + an independent `factory-qa` `PASS` verdict (distinct from builder).
 - `todo -> done` (skipping review): blocked unless `force_override` is explicitly granted by an admin.
+
+Every code path that sets a card's column must go through these guards, not only explicit moves:
+card creation uses `evaluate_creation` (a card born in `ready` is a `todo -> ready` transition), and the
+dispatcher's own `ready -> running -> review` steps call `evaluate_transition` like any other mover.
 """
 
 from __future__ import annotations
@@ -155,3 +159,23 @@ def evaluate_transition(
                 )
 
     return GateResult(allowed=len(violations) == 0, violations=tuple(violations))
+
+
+def evaluate_creation(
+    task: dict[str, Any],
+    *,
+    force_override: bool = False,
+    gate_policy: dict[str, Any] | None = None,
+) -> GateResult:
+    """Gate a card being created directly in a column, as a move there from `todo`.
+
+    Without this, creating a card in `ready`/`running`/`review`/`done` would skip every guard that
+    moving an existing card into that column enforces.
+    """
+    to_status = str(task.get("status") or "todo").strip().lower()
+    return evaluate_transition(
+        {**task, "status": "todo"},
+        to_status,
+        force_override=force_override,
+        gate_policy=gate_policy,
+    )
