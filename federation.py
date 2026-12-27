@@ -11,6 +11,7 @@ Implements RFC-004 §2 (`docs/specs/2026-12-25-governance-identity-federation-ot
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -18,6 +19,7 @@ import logging
 import secrets
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -82,6 +84,144 @@ def verify_webhook_hmac(
     if not hmac.compare_digest(expected, provided):
         return False, "signature_mismatch"
     return True, "ok"
+
+
+def sign_webhook_payload(secret: str, raw_body: bytes, *, timestamp: int | None = None) -> tuple[str, str]:
+    """Generate `(timestamp_str, signature_hex)` for outbound HMAC-SHA256 signed peer traffic."""
+    ts = int(time.time()) if timestamp is None else int(timestamp)
+    signed_payload = f"{ts}.".encode("utf-8") + raw_body
+    sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return str(ts), f"sha256={sig}"
+
+
+def encode_remote_invite_token(inviter_url: str, raw_token: str) -> str:
+    payload = json.dumps({"url": inviter_url.rstrip("/"), "token": raw_token}, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return f"reefpeer_remote.{b64}"
+
+
+def decode_remote_invite_token(token: str) -> tuple[str, str] | None:
+    """Return `(inviter_url, raw_token)` if `token` is a self-describing remote invite, else None."""
+    cleaned = (token or "").strip()
+    if not cleaned.startswith("reefpeer_remote."):
+        return None
+    b64 = cleaned.split(".", 1)[1]
+    pad = "=" * ((4 - len(b64) % 4) % 4)
+    try:
+        parsed = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+        url = str(parsed.get("url") or "").strip().rstrip("/")
+        raw = str(parsed.get("token") or "").strip()
+        if url.startswith(("http://", "https://")) and raw.startswith("reefpeer_"):
+            return url, raw
+    except Exception:
+        return None
+    return None
+
+
+def _remote_peer_key(peer_tenant_id: str, peer_url: str) -> str:
+    host = urllib.parse.urlparse(peer_url).netloc.lower() if peer_url else ""
+    if host and "@" not in peer_tenant_id:
+        return f"{peer_tenant_id}@{host}"
+    return peer_tenant_id
+
+
+def redeem_remote_peering_invite(
+    *,
+    invite_token: str,
+    peer_tenant_id: str,
+    peer_name: str,
+    peer_url: str,
+) -> dict[str, Any]:
+    """Atomically redeem a one-time invite on the inviter server for a remote GlassReef server."""
+    cleaned_token = invite_token.strip()
+    if not cleaned_token:
+        raise ValueError("Invalid or unknown peering invite token.")
+    token_hash = _sha256_hex(cleaned_token)
+    invite: dict[str, Any] | None = None
+
+    if is_postgres_enabled():
+        with raw_pg_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE peering_invites
+                    SET accepted_at = now()
+                    WHERE token_hash = %s
+                      AND accepted_at IS NULL
+                      AND expires_at > now()
+                    RETURNING *
+                    """,
+                    (token_hash,),
+                )
+                updated = cur.fetchone()
+                if updated:
+                    invite = dict(updated)
+                else:
+                    cur.execute("SELECT * FROM peering_invites WHERE token_hash = %s", (token_hash,))
+                    existing = cur.fetchone()
+                    if not existing:
+                        raise ValueError("Invalid or unknown peering invite token.")
+                    if existing.get("accepted_at") is not None:
+                        raise ValueError("Peering invite has already been redeemed.")
+                    raise ValueError("Peering invite has expired.")
+    else:
+        with _MEM_LOCK:
+            mem_inv = _MEM_INVITES.get(token_hash)
+            if not mem_inv:
+                raise ValueError("Invalid or unknown peering invite token.")
+            if mem_inv.get("accepted_at"):
+                raise ValueError("Peering invite has already been redeemed.")
+            mem_inv["accepted_at"] = _now_iso()
+            invite = dict(mem_inv)
+
+    scopes = invite.get("scopes") or list(DEFAULT_SCOPES)
+    if isinstance(scopes, str):
+        scopes = json.loads(scopes)
+    webhook_secret = f"whsec_{secrets.token_hex(16)}"
+    remote_key = _remote_peer_key(peer_tenant_id, peer_url)
+    peer_card_url = f"{peer_url.rstrip('/')}/.well-known/agent.json" if peer_url else ""
+
+    peer_row = _upsert_peer(
+        tenant_id=invite["inviter_tenant_id"],
+        peer_tenant_id=remote_key,
+        peer_name=peer_name or remote_key,
+        scopes=list(scopes),
+        webhook_secret=webhook_secret,
+        agent_card_url=peer_card_url,
+    )
+    return {
+        "ok": True,
+        "inviter_tenant_id": invite["inviter_tenant_id"],
+        "inviter_name": invite.get("inviter_name") or invite["inviter_tenant_id"],
+        "inviter_agent_card_url": invite.get("agent_card_url") or "",
+        "assigned_peer_key": remote_key,
+        "scopes": list(scopes),
+        "webhook_secret": webhook_secret,
+        "peer": {k: v for k, v in peer_row.items() if k != "webhook_secret"},
+    }
+
+
+def register_remote_peer(
+    *,
+    local_tenant_id: str,
+    remote_tenant_id: str,
+    remote_name: str,
+    remote_url: str,
+    scopes: list[str],
+    webhook_secret: str,
+) -> dict[str, Any]:
+    """Store a verified remote peer + encrypted shared HMAC secret on the accepting server."""
+    remote_key = _remote_peer_key(remote_tenant_id, remote_url)
+    card_url = f"{remote_url.rstrip('/')}/.well-known/agent.json" if remote_url else ""
+    peer_row = _upsert_peer(
+        tenant_id=local_tenant_id,
+        peer_tenant_id=remote_key,
+        peer_name=remote_name or remote_key,
+        scopes=list(scopes),
+        webhook_secret=webhook_secret,
+        agent_card_url=card_url,
+    )
+    return {k: v for k, v in peer_row.items() if k != "webhook_secret"}
 
 
 def create_peering_invite(

@@ -7,6 +7,7 @@ import logging
 import secrets
 from typing import Any, Awaitable, Callable
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
@@ -24,9 +25,14 @@ from auth import list_identity_providers_public, mint_profile_identity_jwt
 from federation import (
     accept_peering_invite,
     create_peering_invite,
+    decode_remote_invite_token,
+    encode_remote_invite_token,
     find_trusted_peer,
     list_federation_peers,
+    redeem_remote_peering_invite,
+    register_remote_peer,
     revoke_federation_peer,
+    sign_webhook_payload,
     verify_webhook_hmac,
 )
 from routers.deps import (
@@ -119,7 +125,45 @@ async def api_create_peering_invite(request: Request):
         decision="allow",
         metadata={"scopes": inv["scopes"]},
     )
-    return {"ok": True, **inv}
+    return {
+        "ok": True,
+        **inv,
+        "inviter_url": base_url,
+        "remote_invite_token": encode_remote_invite_token(base_url, inv["invite_token"]) if base_url else None,
+    }
+
+
+@router.post("/api/federation/invites/redeem")
+async def api_redeem_remote_peering_invite(request: Request):
+    """Cross-server invite redemption endpoint called by a remote GlassReef server."""
+    body = await request.json()
+    token = str(body.get("invite_token") or "").strip()
+    peer_tenant_id = str(body.get("peer_tenant_id") or "").strip()
+    peer_name = str(body.get("peer_name") or peer_tenant_id).strip()
+    peer_url = str(body.get("peer_url") or "").strip().rstrip("/")
+    if not token or not peer_tenant_id:
+        raise HTTPException(status_code=400, detail="invite_token and peer_tenant_id are required.")
+    try:
+        res = redeem_remote_peering_invite(
+            invite_token=token,
+            peer_tenant_id=peer_tenant_id,
+            peer_name=peer_name,
+            peer_url=peer_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit_event(
+        tenant_id=res["inviter_tenant_id"],
+        dept_id=res["inviter_tenant_id"],
+        actor_type="federation_peer",
+        actor_id=res["assigned_peer_key"],
+        event_type="peer.grant.remote",
+        target=res["assigned_peer_key"],
+        risk_tier="destructive",
+        decision="allow",
+        metadata={"peer_url": peer_url, "scopes": res["scopes"]},
+    )
+    return res
 
 
 @router.post("/api/federation/invites/accept")
@@ -131,11 +175,66 @@ async def api_accept_peering_invite(request: Request):
     token = str(body.get("invite_token") or body.get("inviteToken") or "").strip()
     if not token:
         raise HTTPException(status_code=400, detail="invite_token is required.")
+
+    # Support cross-server peering via `reefpeer_remote.<b64>` or explicit `inviter_url`
+    decoded_remote = decode_remote_invite_token(token)
+    inviter_url = str(body.get("inviter_url") or (decoded_remote[0] if decoded_remote else "")).strip().rstrip("/")
+    raw_token = decoded_remote[1] if decoded_remote else token
+    local_base_url = _resolve_public_base(request).rstrip("/")
+
+    if inviter_url and inviter_url != local_base_url:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{inviter_url}/api/federation/invites/redeem",
+                    json={
+                        "invite_token": raw_token,
+                        "peer_tenant_id": tenant_id,
+                        "peer_name": str(body.get("name") or tenant_id),
+                        "peer_url": local_base_url,
+                    },
+                )
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=400, detail=f"Remote invite redeem failed: {resp.text[:200]}")
+                remote = resp.json()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Could not reach inviter server {inviter_url}: {exc}") from exc
+
+        peer_obj = register_remote_peer(
+            local_tenant_id=tenant_id,
+            remote_tenant_id=str(remote["inviter_tenant_id"]),
+            remote_name=str(remote.get("inviter_name") or remote["inviter_tenant_id"]),
+            remote_url=inviter_url,
+            scopes=list(remote.get("scopes") or []),
+            webhook_secret=str(remote["webhook_secret"]),
+        )
+        record_audit_event(
+            tenant_id=tenant_id,
+            dept_id=tenant_id,
+            actor_type="human",
+            actor_id=str(getattr(auth_ctx, "email", None) or "operator"),
+            sponsor_sub=getattr(auth_ctx, "subject", None),
+            event_type="peer.grant.remote",
+            target=peer_obj["peer_tenant_id"],
+            risk_tier="destructive",
+            decision="allow",
+            metadata={"inviter_url": inviter_url, "scopes": peer_obj["scopes"]},
+        )
+        return {
+            "ok": True,
+            "mode": "cross_server",
+            "peer": peer_obj,
+            "assigned_peer_key": remote.get("assigned_peer_key"),
+            "webhook_secret": remote["webhook_secret"],
+        }
+
     try:
         res = accept_peering_invite(
             accepter_tenant_id=tenant_id,
             accepter_name=str(body.get("name") or tenant_id),
-            invite_token=token,
+            invite_token=raw_token,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -380,5 +479,163 @@ async def api_inbound_signed_webhook(target_tenant: str, route_name: str, reques
         },
         status_code=202,
     )
+
+
+# --- Tier-2 Federated War Rooms (Signed Peer-to-Peer Group Chat) ---
+
+
+@router.post("/api/federation/rooms/{target_tenant}/{room_id}/messages")
+async def api_federation_room_receive(target_tenant: str, room_id: str, request: Request):
+    """Receive an HMAC-SHA256 signed Federated War Room message from a trusted peer Reef."""
+    raw_body = await request.body()
+    peer_key = (request.headers.get("x-webhook-peer") or "").strip()
+    ts_hdr = request.headers.get("x-webhook-timestamp")
+    sig_hdr = request.headers.get("x-webhook-signature")
+    if not peer_key:
+        raise HTTPException(status_code=401, detail="X-Webhook-Peer header is required.")
+
+    peer = find_trusted_peer(target_tenant, peer_key, required_scope="webhook:inbound")
+    if peer is None:
+        raise HTTPException(status_code=403, detail="Peer is not trusted for federated room delivery.")
+
+    ok, reason = verify_webhook_hmac(str(peer.get("webhook_secret") or ""), ts_hdr, raw_body, sig_hdr)
+    if not ok:
+        raise HTTPException(status_code=401, detail=f"Invalid peer signature ({reason}).")
+
+    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    sender = str(payload.get("sender") or peer_key).strip()
+    text = str(payload.get("text") or "").strip()[:4000]
+    if not text:
+        raise HTTPException(status_code=400, detail="Message text is required.")
+
+    msg_id = f"fmsg_{secrets.token_hex(6)}"
+    now = _now_ms()
+    state = store.load(tenant_id=target_tenant)
+    rooms = state.setdefault("rooms", [])
+    if isinstance(rooms, list):
+        room = next((r for r in rooms if isinstance(r, dict) and r.get("id") == room_id), None)
+        if room is None:
+            room = {
+                "id": room_id,
+                "name": str(payload.get("room_name") or room_id),
+                "federated": True,
+                "members": ["reef"],
+                "messages": [],
+                "created_at": now,
+            }
+            rooms.append(room)
+    else:
+        room = rooms.setdefault(
+            room_id,
+            {
+                "id": room_id,
+                "name": str(payload.get("room_name") or room_id),
+                "federated": True,
+                "members": ["reef"],
+                "messages": [],
+                "created_at": now,
+            },
+        )
+    msg_obj = {
+        "id": msg_id,
+        "author": sender,
+        "role": "federated_peer",
+        "source": "federated_peer",
+        "peer": peer_key,
+        "content": text,
+        "ts": now,
+    }
+    room.setdefault("messages", []).append(msg_obj)
+    room_events = state.setdefault("room_events", {})
+    room_events.setdefault(room_id, []).append(
+        {"id": msg_id, "type": "message", "author": sender, "role": "federated_peer", "text": text, "ts": now}
+    )
+    store.save(state, tenant_id=target_tenant)
+
+    record_audit_event(
+        tenant_id=target_tenant,
+        dept_id=target_tenant,
+        actor_type="federation_peer",
+        actor_id=peer_key,
+        event_type="federation.room.message_received",
+        target=f"{room_id}:{msg_id}",
+        risk_tier="write",
+        decision="allow",
+        metadata={"sender": sender, "room_id": room_id},
+    )
+    return {"ok": True, "room_id": room_id, "message": msg_obj}
+
+
+@router.post("/api/federation/rooms/{room_id}/send")
+async def api_federation_room_send(room_id: str, request: Request):
+    """Sign and send a War Room message to a trusted remote peer Reef."""
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    body = await request.json()
+    peer_tenant_id = str(body.get("peer_tenant_id") or "").strip()
+    target_url = str(body.get("target_url") or "").strip().rstrip("/")
+    target_tenant = str(body.get("target_tenant") or "reef-default").strip()
+    text = str(body.get("text") or "").strip()
+    sender = str(body.get("sender") or getattr(auth_ctx, "email", None) or f"operator@{tenant_id}").strip()
+    if not peer_tenant_id or not text:
+        raise HTTPException(status_code=400, detail="peer_tenant_id and text are required.")
+
+    peers = list_federation_peers(tenant_id, include_secret=True)
+    peer = next((p for p in peers if p.get("peer_tenant_id") == peer_tenant_id), None)
+    if peer is None:
+        raise HTTPException(status_code=404, detail=f"Trusted peer '{peer_tenant_id}' not found.")
+
+    if not target_url:
+        card_url = str(peer.get("agent_card_url") or "")
+        if "/.well-known/agent.json" in card_url:
+            target_url = card_url.split("/.well-known/agent.json", 1)[0].rstrip("/")
+    if not target_url:
+        raise HTTPException(status_code=400, detail="target_url is required for this peer.")
+
+    local_base = _resolve_public_base(request).rstrip("/")
+    my_peer_key = str(body.get("my_peer_key") or "")
+    if not my_peer_key and local_base:
+        import urllib.parse
+        host = urllib.parse.urlparse(local_base).netloc.lower()
+        my_peer_key = f"{tenant_id}@{host}" if host else tenant_id
+    elif not my_peer_key:
+        my_peer_key = tenant_id
+
+    payload_bytes = json.dumps(
+        {"sender": sender, "text": text, "room_name": str(body.get("room_name") or room_id)},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    ts_str, sig_str = sign_webhook_payload(str(peer.get("webhook_secret") or ""), payload_bytes)
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{target_url}/api/federation/rooms/{target_tenant}/{room_id}/messages",
+                content=payload_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Webhook-Peer": my_peer_key,
+                    "X-Webhook-Timestamp": ts_str,
+                    "X-Webhook-Signature": sig_str,
+                },
+            )
+            resp.raise_for_status()
+            remote_res = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed delivering federated room message: {exc}") from exc
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        dept_id=tenant_id,
+        actor_type="human",
+        actor_id=sender,
+        event_type="federation.room.message_sent",
+        target=f"{peer_tenant_id}:{room_id}",
+        risk_tier="write",
+        decision="allow",
+        metadata={"target_url": target_url, "room_id": room_id},
+    )
+    return {"ok": True, "delivered": remote_res}
 
 
