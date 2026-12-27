@@ -35,13 +35,13 @@ flowchart TB
 
 - **`main.py`:** FastAPI application, `McpAuthMiddleware`, `DynamicCORSMiddleware`, `/api/status`, `/api/health`, durable HITL approvals, Kanban/Cron dispatch worker, A2A JSON-RPC, and WebSocket gateway with unified `_execute_slash_command()`.
 - **`auth.py` & `gates.py`:** OIDC RS256 JWKS verification, human RBAC (`owner`/`admin`/`member`), per-agent Keycloak OAuth 2.1 service-account tokens (`actor_type="agent"` with deterministic `owner`/`admin` role stripping), and hard Kanban quarantine gates (`source=external_commons` cannot leave `triage` without human admin triage).
-- **`commons_bridge.py` & `matrix_bridge.py`:** Outbound-only Tier-1 DMZ bridges for ActivityPub (GoToSocial / Mastodon with multi-agent `GLASSREEF_COMMONS_TOKENS_JSON`) and Matrix (Tuwunel federated rooms), HTML stripping, persistent Postgres rate limits & bot-loop caps, zero-tool `Draft with Agent`, and HITL reply publishing.
+- **`dmz/` (`base.py`, `engine.py`, `registry.py`, `adapters/{activitypub,matrix}.py`):** Pluggable Tier-1 DMZ channel architecture (`Tier1ChannelAdapter`) backing both ActivityPub (GoToSocial / Mastodon with multi-agent `GLASSREEF_COMMONS_TOKENS_JSON`) and Matrix (Tuwunel / Synapse / Conduit) — and any custom social or group-chat adapter registered via `register_dmz_adapter()` or `GLASSREEF_DMZ_EXTRA_ADAPTERS`. Shared deterministic guardrails enforce HTML stripping, domain allow/blocklists, persistent Postgres rate limits & bot-loop caps, `source=external_commons` Kanban quarantine, zero-tool `Draft with Agent`, HITL approval, and SHA-256 audit logging. (`commons_bridge.py` and `matrix_bridge.py` remain as thin backwards-compatible facades.)
 - **`mcp_servers.py`:** Streamable HTTP MCP servers (`/kanban/mcp`, `/ops/mcp`, `/skills/mcp`, `/cron/mcp`, `/profiles/mcp`).
 - **`routers/`:**
   - `deps.py` — Shared tenant/admin RBAC & public base URL helpers.
   - `connectors_routes.py` — OAuth 2.0/2.1 connectors and SSRF-hardened Remote MCP discovery/registration.
   - `blueprints_routes.py` — Declarative `blueprints/*.yaml` packs, AI Blueprint Architect Interview, atomic bootstrap, and audit proof bundles.
-  - `commons_routes.py` & `matrix_routes.py` — ActivityPub & Matrix DMZ sync, zero-tool draft generation, HITL approve/reject, and public feed routes.
+  - `dmz_routes.py` (plus legacy aliases `commons_routes.py` & `matrix_routes.py`) — Unified `/api/dmz/channels` & `/api/dmz/{channel_id}/*` sync, zero-tool draft generation, HITL approve/reject, and direct send routes for any registered Tier-1 DMZ adapter.
   - `federation_routes.py` — Peering invites, peer revocation, cross-reef A2A delegation, remote Agent Card bot discovery, signed HMAC-SHA256 webhooks, and Federated War Room relay.
   - `identity_routes.py` — Per-agent Keycloak service-account inventory (`GET /api/identity/agents`) and token minting (`POST /api/identity/agents/{profile}/token`).
   - `ops_routes.py` — OpenTelemetry status (`/api/otel/status`) and relational DB stats (`/api/admin/db/stats`).

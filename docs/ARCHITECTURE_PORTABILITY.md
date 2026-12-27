@@ -44,6 +44,7 @@ flowchart LR
 | **2. AI / MCP Gateway** | `agentgateway.dev` (Rust) | **Kong AI**, **Azure APIM**, **AWS AgentCore Gateway**, **Envoy AI Gateway** | OpenAI `/v1`, Streamable HTTP **MCP**, **A2A**, and W3C `traceparent` |
 | **3. Database & Evidence Lake** | PostgreSQL 16 (`pgvector:pg16`) + RustFS S3 locally | **AWS RDS/Aurora + S3 Object Lock**, **Azure Postgres + Blob WORM**, **Cloud SQL + GCS**, **MinIO / Cloudflare R2** | ANSI PostgreSQL 16 + `pgvector` + `NOBYPASSRLS` RLS (10 tables) + `BlobStore` (`s3://` via `s3_compat.py`, `gs://`, `file://`) |
 | **4. Dispatch, Crons, Sandboxes & OTel** | Postgres `SKIP LOCKED` + `glassreef-ticker` + OTel Collector → Jaeger | **Cloud Tasks + Cloud Scheduler + Cloud Run Jobs + Cloud Trace**, **AWS SQS/EventBridge/Fargate**, **Azure Service Bus/ACA** | `dispatch_queue.py`, `POST /internal/cron/tick`, `sandbox_jobs.py`, and standard **OpenTelemetry OTLP/HTTP** (`otel.py`) |
+| **5. Tier-1 DMZ Channels (Social & Group Chat)** | GoToSocial (ActivityPub) + Tuwunel (Matrix) | **Mastodon / Pleroma / Akkoma** (drop-in ActivityPub), **Synapse / Conduit / Dendrite** (drop-in Matrix), or custom **Bluesky / Zulip / Mattermost / Discourse** adapters | `Tier1ChannelAdapter` (`dmz/base.py`), shared `dmz/engine.py`, `GLASSREEF_DMZ_EXTRA_ADAPTERS`, and unified `/api/dmz/{channel_id}/*` + capability-driven `<DmzChannelPanel />` |
 
 ---
 

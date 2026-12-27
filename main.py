@@ -150,6 +150,7 @@ from mcp_servers import (
 )
 from routers.blueprints_routes import router as blueprints_router
 from routers.commons_routes import router as commons_router
+from routers.dmz_routes import router as dmz_router
 from routers.connectors_routes import router as connectors_router
 from routers.deps import (
     MCP_TOKEN,
@@ -2931,6 +2932,7 @@ app.include_router(ops_router)
 app.include_router(federation_router)
 app.include_router(commons_router)
 app.include_router(matrix_router)
+app.include_router(dmz_router)
 
 _KNOWN_SLASH_PREFIXES = (
     "/refine",
