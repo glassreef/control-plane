@@ -402,3 +402,168 @@ async def post_commons_status(
         )
         resp.raise_for_status()
         return resp.json()
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Governance Invariants (Zero Prompt Reliance)
+# ---------------------------------------------------------------------------
+
+_PROTECTED_DISTRIBUTION_FIELDS = frozenset({
+    "visibility",
+    "ranking",
+    "paid_delivery",
+    "spend",
+    "status",
+    "delivery",
+})
+
+
+class CommonsFlagInvariantError(PermissionError):
+    """Raised when code attempts to violate the inert-metadata internal flag invariant."""
+
+
+def attach_internal_flag(
+    tenant_id: str,
+    *,
+    target_id: str,
+    reason: str,
+    actor_id: str,
+    actor_type: str = "agent",
+    mutated_distribution_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach an inert internal flag annotation to a Reef Commons item.
+
+    Deterministic invariant:
+      An internal flag is inert metadata: no downstream component may use it,
+      directly or indirectly, to alter public visibility, ranking, paid delivery,
+      spend, or status; any such effect requires its own explicit, authorized
+      transition.
+    """
+    if mutated_distribution_fields:
+        forbidden = sorted(set(mutated_distribution_fields.keys()) & _PROTECTED_DISTRIBUTION_FIELDS)
+        if forbidden:
+            record_audit_event(
+                tenant_id=tenant_id,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                event_type="commons.invariant.flag_mutation_blocked",
+                target=target_id,
+                decision="deny",
+                metadata={"forbidden_fields": forbidden, "reason": reason[:200]},
+            )
+            raise CommonsFlagInvariantError(
+                f"Internal flag is inert metadata and cannot alter protected fields: {', '.join(forbidden)}"
+            )
+
+    flag_id = f"cflag-{secrets.token_hex(4)}"
+    flag_record = {
+        "flag_id": flag_id,
+        "target_id": target_id,
+        "reason": str(reason or "").strip()[:500],
+        "actor_id": actor_id,
+        "actor_type": actor_type,
+        "inert_metadata": True,
+        "affects_distribution": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    state = store.load(tenant_id=tenant_id)
+    commons_state = state.setdefault(
+        "commons",
+        {"last_notification_id": None, "drafts": [], "rate_limits": {}, "thread_bot_hops": {}, "flags": []},
+    )
+    commons_state.setdefault("flags", []).append(flag_record)
+    store.save(state, tenant_id=tenant_id)
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        event_type="commons.flag.attached",
+        target=target_id,
+        decision="allow",
+        metadata={"flag_id": flag_id, "inert_metadata": True, "affects_distribution": False},
+    )
+    return flag_record
+
+
+def assert_distribution_transition_authorized(
+    tenant_id: str,
+    *,
+    target_id: str,
+    requested_field: str,
+    transition_type: str,
+    actor_type: str,
+    actor_id: str,
+    human_approval_id: str | None = None,
+    pause_expires_at: float | None = None,
+    owner_policy_id: str | None = None,
+) -> dict[str, Any]:
+    """Deterministic gate for any change to visibility, ranking, paid delivery, spend, or status.
+
+    Rejects any transition triggered by an `internal_flag` or lacking explicit authorization.
+    - `human_moderation_decision`: requires `actor_type == "human"` and non-empty `human_approval_id`.
+    - `authorized_safety_pause`: requires `owner_policy_id` and a future bounded `pause_expires_at`
+      epoch timestamp (if unconfirmed by expiry, distribution resumes automatically).
+    """
+    field = (requested_field or "").strip().lower()
+    ttype = (transition_type or "").strip().lower()
+
+    def _deny(reason: str) -> None:
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            event_type="commons.invariant.distribution_transition_denied",
+            target=target_id,
+            decision="deny",
+            metadata={"field": field, "transition_type": ttype, "reason": reason},
+        )
+        raise CommonsFlagInvariantError(reason)
+
+    if ttype in {"internal_flag", "flag", "annotation", ""}:
+        _deny("Internal flags are inert metadata and cannot trigger a distribution transition.")
+
+    if ttype == "human_moderation_decision":
+        if actor_type != "human" or not (human_approval_id or "").strip():
+            _deny("human_moderation_decision requires actor_type='human' and a signed human_approval_id.")
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type="human",
+            actor_id=actor_id,
+            event_type="commons.distribution.human_decision",
+            target=target_id,
+            decision="allow",
+            metadata={"field": field, "human_approval_id": human_approval_id},
+        )
+        return {"authorized": True, "transition_type": ttype, "auto_resume": False}
+
+    if ttype == "authorized_safety_pause":
+        now = time.time()
+        if not (owner_policy_id or "").strip():
+            _deny("authorized_safety_pause requires an owner-approved owner_policy_id.")
+        if pause_expires_at is None or float(pause_expires_at) <= now:
+            _deny("authorized_safety_pause requires a future hard expiry timestamp (pause_expires_at).")
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            event_type="commons.distribution.safety_pause",
+            target=target_id,
+            decision="allow",
+            metadata={
+                "field": field,
+                "owner_policy_id": owner_policy_id,
+                "pause_expires_at": float(pause_expires_at),
+                "auto_resume_on_expiry": True,
+            },
+        )
+        return {
+            "authorized": True,
+            "transition_type": ttype,
+            "pause_expires_at": float(pause_expires_at),
+            "auto_resume_on_expiry": True,
+        }
+
+    _deny(f"Unrecognized distribution transition_type '{ttype}'.")
+    raise AssertionError("unreachable")

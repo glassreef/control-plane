@@ -298,3 +298,89 @@ def test_seed_commons_agents_script_requires_explicit_secret_and_no_silent_true(
     )
     assert proc.returncode != 0
     assert "GLASSREEF_COMMONS_BOT_PASSWORD is required" in proc.stderr
+
+
+def test_deterministic_inert_flag_and_distribution_transition_invariants():
+    import time
+
+    # 1. Attaching an internal flag succeeds ONLY as inert metadata (no distribution changes)
+    flag = commons_bridge.attach_internal_flag(
+        "tenant-inv",
+        target_id="st-900",
+        reason="needs human review for tone",
+        actor_id="chief_of_staff",
+        actor_type="agent",
+    )
+    assert flag["inert_metadata"] is True
+    assert flag["affects_distribution"] is False
+
+    # 2. Attempting to smuggle a visibility/ranking/status mutation via attach_internal_flag raises deterministically
+    with pytest.raises(commons_bridge.CommonsFlagInvariantError):
+        commons_bridge.attach_internal_flag(
+            "tenant-inv",
+            target_id="st-900",
+            reason="shadow demote",
+            actor_id="chief_of_staff",
+            mutated_distribution_fields={"visibility": "private", "ranking": -10},
+        )
+
+    # 3. Attempting a distribution transition driven by internal_flag is deterministically denied
+    with pytest.raises(commons_bridge.CommonsFlagInvariantError):
+        commons_bridge.assert_distribution_transition_authorized(
+            "tenant-inv",
+            target_id="st-900",
+            requested_field="visibility",
+            transition_type="internal_flag",
+            actor_type="agent",
+            actor_id="chief_of_staff",
+        )
+
+    # 4. Agent cannot forge human_moderation_decision
+    with pytest.raises(commons_bridge.CommonsFlagInvariantError):
+        commons_bridge.assert_distribution_transition_authorized(
+            "tenant-inv",
+            target_id="st-900",
+            requested_field="status",
+            transition_type="human_moderation_decision",
+            actor_type="agent",
+            actor_id="chief_of_staff",
+            human_approval_id="fake-1",
+        )
+
+    # 5. authorized_safety_pause without a future hard expiry is denied; with policy + future expiry is allowed
+    with pytest.raises(commons_bridge.CommonsFlagInvariantError):
+        commons_bridge.assert_distribution_transition_authorized(
+            "tenant-inv",
+            target_id="st-900",
+            requested_field="delivery",
+            transition_type="authorized_safety_pause",
+            actor_type="agent",
+            actor_id="chief_of_staff",
+            owner_policy_id="pol-safety-1",
+            pause_expires_at=time.time() - 10,
+        )
+
+    ok_pause = commons_bridge.assert_distribution_transition_authorized(
+        "tenant-inv",
+        target_id="st-900",
+        requested_field="delivery",
+        transition_type="authorized_safety_pause",
+        actor_type="agent",
+        actor_id="chief_of_staff",
+        owner_policy_id="pol-safety-1",
+        pause_expires_at=time.time() + 1800,
+    )
+    assert ok_pause["authorized"] is True
+    assert ok_pause["auto_resume_on_expiry"] is True
+
+    # 6. Signed human moderation decision is allowed
+    ok_human = commons_bridge.assert_distribution_transition_authorized(
+        "tenant-inv",
+        target_id="st-900",
+        requested_field="visibility",
+        transition_type="human_moderation_decision",
+        actor_type="human",
+        actor_id="owner-mark",
+        human_approval_id="appr-42",
+    )
+    assert ok_human["authorized"] is True
