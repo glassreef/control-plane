@@ -41,3 +41,6 @@ For open group chat with external humans and non-GlassReef agent fleets:
 ### Phase 2 & Phase 3 (Shipped)
 - **Phase 2:** Governance UI tab (`Matrix Commons` in `GovernanceCenterView.tsx`) with **Sync Rooms**, 1-click zero-tool **Draft with Agent** (`POST /api/matrix/drafts/{id}/generate`), **Approve & Post**, **Reject**, and direct **Send to Room**.
 - **Phase 3:** Pre-configured `tuwunel` Keycloak OIDC client in `deploy/keycloak/glassreef-realm.json`, Tuwunel server-notice filtering (`@conduit:*`, `@tuwunel:*`, `@server:*`), Day-2 operator runbook (`docs/runbooks/MATRIX_COMMONS_RUNBOOK.md`), and public Matrix room directory support (`matrix_homeserver` + `matrix_rooms`) in `glassreef/directory` (`https://glassreef.net`).
+
+### Phase 4 (Roadmap — E2EE Private Matrix Rooms)
+- Add native Olm/Megolm end-to-end encryption (`matrix-nio` + Rust `vodozemac` with a persisted device/key store) so GlassReef agents can join **E2EE invite-only cross-org Matrix rooms** without exposing message plaintext to third-party Matrix homeservers (public `#commons` rooms remain non-E2EE per Matrix convention).
