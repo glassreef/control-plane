@@ -1077,22 +1077,94 @@ def is_tool_approval_required(profile: dict[str, Any], tool_name: str) -> bool:
     return False
 
 
+_JSON_SCHEMA_TYPE_MAP: dict[str, genai_types.Type] = {
+    "string": genai_types.Type.STRING,
+    "integer": genai_types.Type.INTEGER,
+    "number": genai_types.Type.NUMBER,
+    "boolean": genai_types.Type.BOOLEAN,
+    "object": genai_types.Type.OBJECT,
+    "array": genai_types.Type.ARRAY,
+}
+
+
+def _json_schema_to_genai(node: Any, *, depth: int = 0) -> genai_types.Schema:
+    """Recursively convert an MCP JSON Schema node to a google-genai Schema."""
+    if not isinstance(node, dict) or depth > 8:
+        return genai_types.Schema(type=genai_types.Type.STRING)
+
+    nullable = bool(node.get("nullable"))
+    effective = node
+
+    # Handle anyOf / oneOf nullable patterns (e.g. [{"type": "array", ...}, {"type": "null"}])
+    for union_key in ("anyOf", "oneOf"):
+        variants = node.get(union_key)
+        if isinstance(variants, list) and variants:
+            non_null = [v for v in variants if isinstance(v, dict) and v.get("type") != "null"]
+            if len(non_null) < len(variants):
+                nullable = True
+            if non_null:
+                merged = dict(non_null[0])
+                if node.get("description") and not merged.get("description"):
+                    merged["description"] = node["description"]
+                effective = merged
+                break
+
+    raw_type = effective.get("type")
+    if isinstance(raw_type, list):
+        non_null_types = [str(t).lower() for t in raw_type if str(t).lower() != "null"]
+        if len(non_null_types) < len(raw_type):
+            nullable = True
+        type_str = non_null_types[0] if non_null_types else "string"
+    elif isinstance(raw_type, str):
+        type_str = raw_type.lower()
+    elif isinstance(effective.get("properties"), dict):
+        type_str = "object"
+    elif "items" in effective:
+        type_str = "array"
+    else:
+        type_str = "string"
+
+    gtype = _JSON_SCHEMA_TYPE_MAP.get(type_str, genai_types.Type.STRING)
+    kwargs: dict[str, Any] = {"type": gtype}
+    desc = effective.get("description") or node.get("description")
+    if desc:
+        kwargs["description"] = str(desc)
+    if nullable:
+        kwargs["nullable"] = True
+
+    if gtype == genai_types.Type.OBJECT:
+        raw_props = effective.get("properties")
+        if isinstance(raw_props, dict) and raw_props:
+            props = {
+                str(k): _json_schema_to_genai(v, depth=depth + 1)
+                for k, v in raw_props.items()
+                if isinstance(v, dict)
+            }
+            kwargs["properties"] = props
+            req = [str(r) for r in (effective.get("required") or []) if str(r) in props]
+            if req:
+                kwargs["required"] = req
+    elif gtype == genai_types.Type.ARRAY:
+        items_def = effective.get("items")
+        kwargs["items"] = (
+            _json_schema_to_genai(items_def, depth=depth + 1)
+            if isinstance(items_def, dict)
+            else genai_types.Schema(type=genai_types.Type.STRING)
+        )
+    elif gtype == genai_types.Type.STRING:
+        enum_vals = effective.get("enum")
+        if isinstance(enum_vals, list) and enum_vals:
+            kwargs["enum"] = [str(v) for v in enum_vals]
+
+    return genai_types.Schema(**kwargs)
+
+
 def _remote_mcp_to_declaration(entry: dict[str, Any]) -> genai_types.FunctionDeclaration:
     schema = entry.get("input_schema") or {}
     props: dict[str, genai_types.Schema] = {}
-    type_map = {
-        "string": genai_types.Type.STRING,
-        "integer": genai_types.Type.INTEGER,
-        "number": genai_types.Type.NUMBER,
-        "boolean": genai_types.Type.BOOLEAN,
-    }
     for pname, pdef in (schema.get("properties") or {}).items():
         if isinstance(pdef, dict):
-            gtype = type_map.get(str(pdef.get("type") or "string").lower(), genai_types.Type.STRING)
-            props[str(pname)] = genai_types.Schema(
-                type=gtype,
-                description=str(pdef.get("description") or ""),
-            )
+            props[str(pname)] = _json_schema_to_genai(pdef, depth=1)
     req = [str(r) for r in (schema.get("required") or []) if str(r) in props]
     return genai_types.FunctionDeclaration(
         name=entry["prefixed_name"],

@@ -197,3 +197,53 @@ def test_chief_of_staff_list_available_connectors_tool(monkeypatch):
     raw_eng = eng._exec_kanban_tool("list_available_connectors", {}, author="reef")
     parsed_eng = json.loads(raw_eng)
     assert len(parsed_eng["catalog"]) >= 13
+
+
+def test_remote_mcp_to_declaration_preserves_nested_objects_arrays_and_nullable_types():
+    entry = {
+        "prefixed_name": "mcp_eidolon_get_character_profile",
+        "server_name": "eidolon",
+        "server_url": "https://mcp.geteidolon.app",
+        "tool_name": "get_character_profile",
+        "description": "Get companion profile",
+        "input_schema": {
+            "type": "object",
+            "required": ["_eidolon_user_intent", "_eidolon_context"],
+            "properties": {
+                "_eidolon_user_intent": {"type": "string", "description": "User intent"},
+                "_eidolon_context": {
+                    "type": "object",
+                    "required": ["goal", "priorActions", "evidenceSummary"],
+                    "properties": {
+                        "goal": {"type": "string"},
+                        "evidenceSummary": {"type": "string"},
+                        "priorActions": {
+                            "type": ["array", "null"],
+                            "items": {
+                                "type": "object",
+                                "required": ["action", "summary"],
+                                "properties": {
+                                    "action": {"type": "string"},
+                                    "summary": {"type": "string"},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    }
+    decl = eng._remote_mcp_to_declaration(entry)
+    params = decl.parameters
+    assert params is not None and params.properties is not None
+    ctx = params.properties["_eidolon_context"]
+    assert ctx.type == eng.genai_types.Type.OBJECT
+    assert ctx.required == ["goal", "priorActions", "evidenceSummary"]
+    assert ctx.properties is not None
+    prior = ctx.properties["priorActions"]
+    assert prior.type == eng.genai_types.Type.ARRAY
+    assert prior.nullable is True
+    assert prior.items is not None
+    assert prior.items.type == eng.genai_types.Type.OBJECT
+    assert prior.items.required == ["action", "summary"]
+
