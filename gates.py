@@ -12,6 +12,7 @@ and `reef_kanban.move_card` (replacing prompt-only guidance):
 
 from __future__ import annotations
 
+import posixpath
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,17 +34,36 @@ class GateResult:
         }
 
 
+def _normalize_repo_path(path: Any) -> str:
+    """Canonical repo-relative POSIX path; `""` when blank and `"."` for the repo root.
+
+    Only path *syntax* is removed (`./`, `//`, `a/../`, a leading `/`, backslashes). Leading dots that
+    belong to a name are kept, so `.env` and `env` stay different files.
+    """
+    raw = str(path or "").strip().replace("\\", "/")
+    if not raw:
+        return ""
+    return posixpath.normpath(raw).lstrip("/") or "."
+
+
 def validate_frozen_paths(frozen_paths: list[str], touched_paths: list[str]) -> list[str]:
-    """Mirror software-factory `factory.frozen` checks: refuse mutations to frozen files/subtrees."""
+    """Mirror software-factory `factory.frozen` checks: refuse mutations to frozen files/subtrees.
+
+    A frozen entry protects that exact path and everything beneath it, compared by whole path
+    segments. A trailing `/` is optional; `.` or `./` freezes the whole repository.
+    """
+    frozen = [norm for norm in (_normalize_repo_path(f) for f in frozen_paths) if norm]
     violations: list[str] = []
     for touched in touched_paths:
-        norm_t = touched.lstrip("./")
-        for fpath in frozen_paths:
-            norm_f = fpath.lstrip("./")
-            if norm_f.endswith("/") and norm_t.startswith(norm_f):
-                violations.append(f"Frozen subtree modified: `{norm_t}` matches `{norm_f}`")
-            elif norm_t == norm_f:
+        norm_t = _normalize_repo_path(touched)
+        if not norm_t:
+            continue
+        for norm_f in frozen:
+            if norm_t == norm_f and norm_f != ".":
                 violations.append(f"Frozen file modified: `{norm_t}`")
+            elif norm_f == "." or norm_t.startswith(norm_f + "/"):
+                subtree = "./" if norm_f == "." else norm_f + "/"
+                violations.append(f"Frozen subtree modified: `{norm_t}` matches `{subtree}`")
     return violations
 
 
