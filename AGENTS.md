@@ -2,6 +2,8 @@
 
 Python FastAPI + LangGraph multi-agent control plane, 5 Streamable HTTP MCP servers, PostgreSQL 16 + `pgvector` RLS state store, Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial) outbound bridge, Direct Fleet Peering (Tier-2), Docker Compose stack, and cloud-portable Helm chart (`oci://ghcr.io/glassreef/charts/glassreef-stack`).
 
+> **Latest Session Handoff:** Read [`docs/SESSION_HANDOFF.md`](./docs/SESSION_HANDOFF.md) first for current repo commits, live deployment topology, recently shipped work, and the Phase 4 backlog.
+
 ---
 
 ## Core Modules
