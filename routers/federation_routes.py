@@ -125,6 +125,59 @@ async def api_list_federation_peers(request: Request):
     }
 
 
+@router.get("/api/federation/peers/{peer_id}/agents")
+async def api_get_federation_peer_agents(peer_id: str, request: Request):
+    """Fetch a trusted peer's live /.well-known/agent.json roster for War Room display."""
+    tenant_id = _request_tenant_id(request)
+    peers = list_federation_peers(tenant_id)
+    peer = next((p for p in peers if p.get("peer_id") == peer_id or p.get("peer_tenant_id") == peer_id), None)
+    if peer is None:
+        raise HTTPException(status_code=404, detail="Federation peer not found.")
+    card_url = str(peer.get("agent_card_url") or "").strip()
+    if not card_url:
+        return {"ok": True, "peer_id": peer["peer_id"], "peer_name": peer["peer_name"], "agents": [], "skills": []}
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+            resp = await client.get(card_url)
+            resp.raise_for_status()
+            card = resp.json()
+    except Exception as exc:
+        return {
+            "ok": False,
+            "peer_id": peer["peer_id"],
+            "peer_name": peer["peer_name"],
+            "agent_card_url": card_url,
+            "error": str(exc)[:180],
+            "agents": [],
+            "skills": [],
+        }
+
+    agents = card.get("agents") if isinstance(card.get("agents"), list) else []
+    if not agents:
+        # Backwards-compatible fallback for peers running v0.3.0/v0.3.1 Agent Cards without `agents`
+        agents = [
+            {
+                "profile": "reef",
+                "display_name": str(card.get("name") or peer["peer_name"]),
+                "role": "Chief of Staff (Remote Peer)",
+            }
+        ]
+    skills = [
+        {"id": str(s.get("id") or s.get("name") or ""), "name": str(s.get("name") or ""), "description": str(s.get("description") or "")}
+        for s in (card.get("skills") or [])
+        if isinstance(s, dict)
+    ]
+    return {
+        "ok": True,
+        "peer_id": peer["peer_id"],
+        "peer_name": peer["peer_name"],
+        "agent_card_url": card_url,
+        "agents": agents,
+        "skills": skills,
+    }
+
+
 @router.post("/api/federation/invites")
 async def api_create_peering_invite(request: Request):
     _require_tenant_admin(request)

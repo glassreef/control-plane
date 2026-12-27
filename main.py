@@ -581,6 +581,15 @@ async def a2a_agent_card():
         },
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
+        "agents": [
+            {
+                "profile": str(p.get("name") or p.get("profile") or "reef"),
+                "display_name": str(p.get("display_name") or p.get("name") or "Chief of Staff"),
+                "role": str(p.get("role") or p.get("description") or "Specialist Agent"),
+            }
+            for p in (state.get("profiles") or [])
+            if isinstance(p, dict)
+        ] or [{"profile": "reef", "display_name": "Chief of Staff", "role": "Orchestrator"}],
         "skills": active_skills,
     }
 
