@@ -75,7 +75,7 @@ from mcp_oauth_client import (
 from otel import bind_incoming_traceparent, format_traceparent, init_otel
 from sandbox_jobs import launch_sandbox_job
 from vault import get_vault_master_key, validate_vault_key
-from gates import evaluate_transition
+from gates import evaluate_creation, evaluate_transition
 from langgraph_engine import (
     FAST_MODEL,
     MANAGED_AGENT_ID,
@@ -1137,6 +1137,39 @@ async def api_decide_durable_approval(approval_id: str, request: Request):
             task = next((t for t in board.get("tasks", []) if str(t.get("id", "")).upper() == card_id.upper()), None)
             if task is not None:
                 now_ms = _now_ms()
+                cur_status = str(task.get("status") or "").strip().lower()
+                # Approving a tool call re-queues the card; that is a transition to `ready` and is gated
+                # like one. The approval itself stands, only the automatic re-queue is refused.
+                gate = evaluate_transition(task, "ready", gate_policy=state.get("gate_policy"))
+                if cur_status in {"blocked", "ready", "running"} and not gate.allowed:
+                    task.setdefault("comments", []).append(
+                        {
+                            "author": str(decided_by),
+                            "body": f"Durable approval `{approval_id}` approved (`{decision}`), but the card was not "
+                            "re-queued; transition gate refused:\n" + "\n".join(f"- {v}" for v in gate.violations),
+                            "created_at": now_ms,
+                        }
+                    )
+                    task["updated_at"] = now_ms
+                    store.save(state)
+                    record_audit_event(
+                        tenant_id=tenant_id,
+                        actor_type="human",
+                        actor_id=str(decided_by),
+                        sponsor_sub=getattr(auth_ctx, "subject", None),
+                        event_type="kanban.transition",
+                        target=f"{cur_status}->ready",
+                        risk_tier="write",
+                        decision="deny",
+                        card_id=task["id"],
+                        metadata={"approval_id": approval_id, "violations": list(gate.violations)},
+                    )
+                    res["resumed_card_id"] = task["id"]
+                    res["redispatched"] = False
+                    res["dispatch_job_id"] = None
+                    res["blocked_by_gate"] = True
+                    res["violations"] = list(gate.violations)
+                    return res
                 task.setdefault("comments", []).append(
                     {
                         "author": str(decided_by),
@@ -1144,7 +1177,7 @@ async def api_decide_durable_approval(approval_id: str, request: Request):
                         "created_at": now_ms,
                     }
                 )
-                if str(task.get("status") or "").strip().lower() in {"blocked", "ready", "running"}:
+                if cur_status in {"blocked", "ready", "running"}:
                     task["status"] = "ready"
                 task["latest_summary"] = f"Approval {approval_id} granted — re-queued for execution"
                 task["updated_at"] = now_ms
@@ -1351,6 +1384,23 @@ async def _execute_cron_routine_job(
     return {"ok": True, "job_id": job_id, "cron_id": cron_id, "session_id": cron_sid, "status": "succeeded"}
 
 
+def _block_card_on_gate(
+    task: dict[str, Any], violations: tuple[str, ...], *, author: str, attempted: str, now_ms: int
+) -> None:
+    """Park a card in `blocked` when the dispatcher's own status step is refused by `gates.py`."""
+    task["status"] = "blocked"
+    task["latest_summary"] = f"Blocked by transition gate before `{attempted}`"[:180]
+    task["updated_at"] = now_ms
+    task.setdefault("comments", []).append(
+        {
+            "author": author,
+            "body": f"Dispatcher could not move this card to `{attempted}`; transition gate refused:\n"
+            + "\n".join(f"- {v}" for v in violations),
+            "created_at": now_ms,
+        }
+    )
+
+
 async def _execute_dispatch_job(tenant_id: str, job_id: str) -> dict[str, Any]:
     """Claim and execute a durable Kanban or Cron Routine dispatch job with lease heartbeats."""
     from state_store import _ACTIVE_SPONSOR_CTX, _ACTIVE_TENANT_CTX
@@ -1403,6 +1453,32 @@ async def _execute_dispatch_job(tenant_id: str, job_id: str) -> dict[str, Any]:
 
         prof = _resolve_dispatch_profile(state, task.get("assignee") or prof)
         now_ms = _now_ms()
+        # The dispatcher is a mover like any other: a card that reached `ready` without passing the
+        # gates (direct state edit, scope removed after queuing, legacy data) must not start running.
+        gate = evaluate_transition(task, "running", gate_policy=state.get("gate_policy"))
+        if not gate.allowed:
+            _block_card_on_gate(task, gate.violations, author=prof, attempted="running", now_ms=now_ms)
+            store.save(state)
+            record_audit_event(
+                tenant_id=tenant_id,
+                actor_type="agent",
+                actor_id=prof,
+                sponsor_sub=sponsor_sub,
+                event_type="kanban.transition",
+                target=f"{cur_status}->running",
+                risk_tier="write",
+                decision="deny",
+                card_id=task["id"],
+                metadata={"job_id": job_id, "violations": list(gate.violations)},
+            )
+            complete_durable_job(tenant_id, job_id, "succeeded", "Blocked by transition gate")
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "blocked_by_gate",
+                "blocked_by_gate": True,
+                "violations": list(gate.violations),
+            }
         task["status"] = "running"
         task["assignee"] = prof
         task["latest_summary"] = f"Picked up by {prof} — running..."
@@ -1495,7 +1571,11 @@ async def _execute_dispatch_job(tenant_id: str, job_id: str) -> dict[str, Any]:
                             "builder": prof,
                             "recorded_at": done_ms,
                         }
-                    ft["status"] = next_status
+                    gate = evaluate_transition(ft, next_status, gate_policy=fresh.get("gate_policy"))
+                    if gate.allowed:
+                        ft["status"] = next_status
+                    else:
+                        _block_card_on_gate(ft, gate.violations, author=prof, attempted=next_status, now_ms=done_ms)
                     record_audit_event(
                         tenant_id=tenant_id,
                         actor_type="agent",
@@ -1504,8 +1584,9 @@ async def _execute_dispatch_job(tenant_id: str, job_id: str) -> dict[str, Any]:
                         event_type="kanban.transition",
                         target=f"running->{next_status}",
                         risk_tier="write",
-                        decision="allow",
+                        decision="allow" if gate.allowed else "deny",
                         card_id=ft["id"],
+                        metadata=None if gate.allowed else {"violations": list(gate.violations)},
                     )
                 store.save(fresh)
 
@@ -1700,6 +1781,32 @@ async def kanban_create_task(request: Request, board: str = Query("glassreef")):
         "updated_at": now,
         "comments": [],
     }
+    # Creating a card directly in a later column is a transition into it: same gates as PATCH.
+    force_override = bool(body.get("force_override", False))
+    if force_override:
+        _require_tenant_admin(request)
+    gate = evaluate_creation(task, force_override=force_override, gate_policy=state.get("gate_policy"))
+    if not gate.allowed:
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type="human",
+            actor_id=str(sponsor_sub or "operator"),
+            sponsor_sub=getattr(auth_ctx, "subject", None),
+            event_type="kanban.transition",
+            target=f"create->{initial_status}",
+            risk_tier="write",
+            decision="deny",
+            metadata={"violations": list(gate.violations)},
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "blocked_by_gate": True,
+                "from": "todo",
+                "to": initial_status,
+                "violations": list(gate.violations),
+            },
+        )
     b["tasks"].append(task)
     store.save(state)
     dispatched = False
@@ -1767,8 +1874,11 @@ async def kanban_update_task(task_id: str, request: Request, board: str = Query(
                 force_override = bool(body.get("force_override", False))
                 if force_override:
                     _require_tenant_admin(request)
+                # Gate the card as it will be after this request: `title`/`body` in the same payload are
+                # applied below, so they must not be able to blank the scope after the gate has passed.
+                candidate = {**t, **{f: body[f] for f in ("title", "body") if body.get(f) is not None}}
                 gate = evaluate_transition(
-                    t,
+                    candidate,
                     str(body["status"]),
                     force_override=force_override,
                     gate_policy=state.get("gate_policy"),

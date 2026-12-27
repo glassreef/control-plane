@@ -30,7 +30,7 @@ from llm_adapter import is_openai_compatible_enabled, stream_openai_compatible_c
 
 from audit import record_audit_event
 from db import add_memory_entry, get_connector_token_decrypted, list_memories, search_memories
-from gates import evaluate_transition
+from gates import evaluate_creation, evaluate_transition
 from langgraph_checkpointer import (
     make_thread_id,
     open_async_checkpointer,
@@ -281,6 +281,17 @@ def _exec_kanban_tool(name: str, args: dict[str, Any], author: str) -> str:
             "updated_at": now,
             "comments": [],
         }
+        # Creating a card directly in a later column is a transition into it: same gates as `move_card`.
+        gate = evaluate_creation(task, gate_policy=state.get("gate_policy"))
+        if not gate.allowed:
+            return json.dumps(
+                {
+                    "blocked_by_gate": True,
+                    "from": "todo",
+                    "to": col,
+                    "violations": list(gate.violations),
+                }
+            )
         b["tasks"].append(task)
         store.save(state)
         out: dict[str, Any] = {"created": task}
