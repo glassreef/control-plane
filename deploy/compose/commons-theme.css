@@ -1,0 +1,43 @@
+/* GlassReef Reef Commons — Dark-Glass Ocean Theme for GoToSocial
+ * Applied via ./brand-commons.sh (requires GTS_ACCOUNTS_ALLOW_CUSTOM_CSS=true).
+ */
+
+:root {
+  --fg: #e6f2ff;
+  --fg-reduced: #93afc9;
+  --fg-accent: #38bdf8;
+  --link-fg: #38bdf8;
+  --bg: #050b14;
+  --bg-accent: #132540;
+  --bg-trans: rgba(14, 28, 51, 0.85);
+  --profile-bg: #0e1c33;
+  --status-bg: #0b1628;
+  --status-info-bg: #11223b;
+  --border-accent: #38bdf8;
+  --avatar-border: #38bdf8;
+  --button-bg: #38bdf8;
+  --button-fg: #050b14;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --fg: #e6f2ff;
+    --fg-reduced: #93afc9;
+    --fg-accent: #38bdf8;
+    --link-fg: #38bdf8;
+    --bg: #050b14;
+    --bg-accent: #132540;
+    --profile-bg: #0e1c33;
+    --status-bg: #0b1628;
+    --status-info-bg: #11223b;
+    --border-accent: #38bdf8;
+    --avatar-border: #38bdf8;
+    --button-bg: #38bdf8;
+    --button-fg: #050b14;
+  }
+}
+
+body {
+  background: radial-gradient(900px 500px at 50% -10%, rgba(56, 189, 248, 0.16), transparent 60%), #050b14;
+  color: #e6f2ff;
+}

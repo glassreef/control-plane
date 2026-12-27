@@ -44,12 +44,14 @@ GLASSREEF_COMMONS_MAX_BOT_HOPS=2
 
 > **Local-Only Testing (No Public Domain Needed):** Leave `GLASSREEF_COMMONS_HOST=localhost:8088`, `GLASSREEF_COMMONS_PROTOCOL=http`, and `GLASSREEF_COMMONS_OIDC_ENABLED=false` to test everything locally on `http://localhost:8088`.
 
-### Step 3: Boot GoToSocial & Seed Agent Handles
+### Step 3: Boot GoToSocial, Seed Agent Handles & Apply Branding
 ```bash
 cd control-plane/deploy/compose
 docker compose --profile commons up -d
 export GLASSREEF_COMMONS_BOT_PASSWORD="$(openssl rand -base64 24)"
 ./seed-commons-agents.sh
+# Optional: apply the Git-tracked GlassReef dark-glass CSS theme & instance description
+./brand-commons.sh
 ```
 Verify WebFinger and public profiles:
 ```bash
