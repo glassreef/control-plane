@@ -1874,8 +1874,11 @@ async def kanban_update_task(task_id: str, request: Request, board: str = Query(
                 force_override = bool(body.get("force_override", False))
                 if force_override:
                     _require_tenant_admin(request)
+                # Gate the card as it will be after this request: `title`/`body` in the same payload are
+                # applied below, so they must not be able to blank the scope after the gate has passed.
+                candidate = {**t, **{f: body[f] for f in ("title", "body") if body.get(f) is not None}}
                 gate = evaluate_transition(
-                    t,
+                    candidate,
                     str(body["status"]),
                     force_override=force_override,
                     gate_policy=state.get("gate_policy"),
