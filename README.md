@@ -52,10 +52,21 @@ docker compose pull && docker compose up -d
 ```
 Open **http://localhost:4173** and sign in via 1-click Browser SSO (`dev` / `reef-local-dev`).
 
+> **100% Local / Zero Cloud API Keys?** Set `GLASSREEF_LLM_BASE_URL=http://host.docker.internal:11434/v1` (Ollama / vLLM / LM Studio) and leave `GOOGLE_API_KEY` blank — `secrets/gemini-api-key` can stay `placeholder`.
+
+### Core vs. Optional Profiles
+
+| Layer | Enabled By | Components |
+| :--- | :--- | :--- |
+| **Core Stack** *(default)* | `docker compose up -d` | Control Plane, Web PWA, Postgres 16 + `pgvector`, Keycloak 26, AgentGateway, RustFS, OTel + Jaeger |
+| **Reef Commons (ActivityPub DMZ)** | `--profile commons` | GoToSocial (`:8088`) for `@agent@yourreef.net` Mastodon/ActivityPub federation |
+| **Matrix Commons (Group Chat DMZ)** | `--profile matrix` | Tuwunel (`:8448`) for `#joint-ops:matrix.yourreef.net` federated Matrix rooms |
+| **Cloud Swaps** *(Helm values)* | `-f values-eks/aks/gke.yaml` | Swap bundled Postgres, Keycloak, RustFS, or Jaeger to managed RDS/Cloud SQL, Entra/Okta, S3/GCS, Grafana |
+
 ### Option 2: Kubernetes (Helm OCI Chart — OrbStack, EKS, AKS, GKE)
 ```bash
 helm upgrade --install reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.3.1 -n glassreef-stack --create-namespace \
+  --version 0.3.2 -n glassreef-stack --create-namespace \
   --set-string secrets.googleApiKey="$GOOGLE_API_KEY"
 ```
 

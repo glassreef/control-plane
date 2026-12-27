@@ -144,7 +144,7 @@ docker compose pull && docker compose up -d
 **Kubernetes (Helm OCI chart):**
 ```bash
 helm upgrade reef oci://ghcr.io/glassreef/charts/glassreef-stack \
-  --version 0.3.1 -n glassreef-stack -f your-values.yaml
+  --version 0.3.2 -n glassreef-stack -f your-values.yaml
 ```
 
 ---
