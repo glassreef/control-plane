@@ -29,11 +29,22 @@ EMBED_DIM = 768
 
 
 def get_database_url() -> str:
+    """Owner/migration Postgres connection URL (used by `init_db()`)."""
     return os.getenv("DATABASE_URL", "").strip()
 
 
+def has_dedicated_runtime_db_url() -> bool:
+    """Return True when a dedicated non-owner `NOBYPASSRLS` runtime URL is configured."""
+    return bool(os.getenv("GLASSREEF_DB_RUNTIME_URL", "").strip())
+
+
+def get_runtime_database_url() -> str:
+    """Runtime Postgres connection URL: prefers `GLASSREEF_DB_RUNTIME_URL`, falls back to `DATABASE_URL`."""
+    return os.getenv("GLASSREEF_DB_RUNTIME_URL", "").strip() or get_database_url()
+
+
 def is_postgres_enabled() -> bool:
-    return bool(get_database_url())
+    return bool(get_runtime_database_url())
 
 
 def _embed_text(text: str) -> list[float] | None:
@@ -68,9 +79,9 @@ _PG_POOL: queue.LifoQueue[tuple[psycopg.Connection[Any], float]] = queue.LifoQue
 
 def _checkout_pg_conn() -> psycopg.Connection[Any]:
     global _PG_POOL_URL
-    url = get_database_url()
+    url = get_runtime_database_url()
     if not url:
-        raise RuntimeError("DATABASE_URL is not configured")
+        raise RuntimeError("DATABASE_URL / GLASSREEF_DB_RUNTIME_URL is not configured")
     with _PG_POOL_LOCK:
         if _PG_POOL_URL != url:
             while not _PG_POOL.empty():
@@ -133,12 +144,20 @@ def raw_pg_conn() -> Iterator[psycopg.Connection[Any]]:
 
 @contextmanager
 def tenant_conn(tenant_id: str = DEFAULT_TENANT_ID) -> Iterator[psycopg.Connection[Any]]:
-    """Checkout a pooled Postgres connection inside an RLS-enforced transaction (`reef_tenant_rls` NOBYPASSRLS)."""
+    """Checkout a pooled Postgres connection inside an RLS-enforced transaction (`reef_tenant_rls` NOBYPASSRLS).
+
+    When `GLASSREEF_DB_RUNTIME_URL` is configured, the connection is already authenticated
+    as a dedicated `NOBYPASSRLS` runtime login role (inheriting `reef_tenant_rls` grants),
+    so `SET LOCAL ROLE` is skipped and only `app.current_tenant_id` is bound.
+    When falling back to owner `DATABASE_URL`, `SET LOCAL ROLE reef_tenant_rls` drops
+    owner/BYPASSRLS privileges for the duration of the transaction.
+    """
     conn = _checkout_pg_conn()
     try:
         with conn.transaction():
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL ROLE reef_tenant_rls")
+                if not has_dedicated_runtime_db_url():
+                    cur.execute("SET LOCAL ROLE reef_tenant_rls")
                 cur.execute("SELECT set_config('app.current_tenant_id', %s, true)", (tenant_id,))
             yield conn
     except psycopg.OperationalError:
@@ -440,6 +459,26 @@ def init_db() -> bool:
                     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
                     """
                 )
+
+            # Narrow SECURITY DEFINER helper so a NOBYPASSRLS runtime login role
+            # can enumerate active tenant IDs for the internal routine ticker without
+            # holding BYPASSRLS or reading tenant_state payloads.
+            cur.execute(
+                """
+                CREATE OR REPLACE FUNCTION list_active_tenant_ids()
+                RETURNS TABLE(tenant_id TEXT)
+                LANGUAGE sql
+                SECURITY DEFINER
+                SET search_path = public, pg_temp
+                AS $$
+                    SELECT DISTINCT ts.tenant_id
+                    FROM public.tenant_state ts
+                    ORDER BY ts.tenant_id;
+                $$;
+                """
+            )
+            cur.execute("REVOKE ALL ON FUNCTION list_active_tenant_ids() FROM PUBLIC;")
+            cur.execute("GRANT EXECUTE ON FUNCTION list_active_tenant_ids() TO reef_tenant_rls;")
     return True
 
 
@@ -1332,12 +1371,21 @@ def list_dispatch_jobs_pg(tenant_id: str, limit: int = 50) -> list[dict[str, Any
 
 
 def list_all_tenant_ids_pg() -> list[str]:
-    """List distinct tenant IDs in `tenant_state` (used by the internal system routine ticker)."""
+    """List distinct tenant IDs in `tenant_state` (used by the internal system routine ticker).
+
+    Uses the narrow `list_active_tenant_ids()` SECURITY DEFINER function so a dedicated
+    `NOBYPASSRLS` runtime role (`GLASSREEF_DB_RUNTIME_URL`) can enumerate tenant IDs
+    without bypassing RLS on `tenant_state` payloads. Falls back to a direct query if the
+    helper function has not been migrated yet on an owner connection.
+    """
     if not is_postgres_enabled():
         return [DEFAULT_TENANT_ID]
     with raw_pg_conn() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute("SELECT DISTINCT tenant_id FROM tenant_state ORDER BY tenant_id;")
+            try:
+                cur.execute("SELECT tenant_id FROM list_active_tenant_ids();")
+            except psycopg.errors.UndefinedFunction:
+                cur.execute("SELECT DISTINCT tenant_id FROM tenant_state ORDER BY tenant_id;")
             rows = cur.fetchall()
             tids = [str(r["tenant_id"]) for r in rows if r.get("tenant_id")]
             return tids or [DEFAULT_TENANT_ID]

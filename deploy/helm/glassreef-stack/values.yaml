@@ -32,6 +32,8 @@ postgres:
   database: reef
   storageSize: 10Gi
   externalUrl: ""
+  # Optional dedicated NOBYPASSRLS runtime Postgres URL for multi-tenant (Topology A) deployments
+  externalRuntimeUrl: ""
 
 # 2. Keycloak 26 OIDC IdP (set enabled: false when using Entra ID / Okta / external Keycloak)
 keycloak:

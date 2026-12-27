@@ -79,6 +79,7 @@ services:
     environment:
       PORT: "8080"
       DATABASE_URL: postgresql://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/${POSTGRES_DB:-reef}
+      GLASSREEF_DB_RUNTIME_URL: ${GLASSREEF_DB_RUNTIME_URL:-}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       GLASSREEF_LLM_BASE_URL: ${GLASSREEF_LLM_BASE_URL:-}
       GLASSREEF_LLM_API_KEY: ${GLASSREEF_LLM_API_KEY:-}

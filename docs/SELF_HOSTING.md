@@ -112,3 +112,18 @@ For multi-fleet operators or closely trusted partner reefs:
 1. **Reef A** generates a one-time invite in **Governance & Ops → Fleet Peering** (or `POST /api/federation/invites`).
 2. **Reef B** redeems the `reefpeer_remote...` token via **Accept Peer Invite** (or `POST /api/federation/invites/accept`) to establish an encrypted shared HMAC-SHA256 secret across servers.
 3. Both reefs can now send signed webhooks (`POST /api/webhooks/<target_tenant>/<route>`), delegate A2A tasks, and exchange real-time **Federated War Room** messages (`POST /api/federation/rooms/<target_tenant>/<room_id>/send`). Revoke trust anytime from the Fleet Peering UI.
+
+---
+
+## 6. Hardening Multi-Tenant Postgres (`GLASSREEF_DB_RUNTIME_URL`)
+
+For sovereign single-reef deployments (**Topology C**, the default), `DATABASE_URL` is sufficient: `tenant_conn()` automatically drops privileges per transaction via `SET LOCAL ROLE reef_tenant_rls`.
+
+If you host multiple tenants in a shared Postgres database (**Topology A**), provision a dedicated `NOBYPASSRLS` login role after running schema initialization (`init_db()`) so the runtime control-plane process never holds table-owner credentials:
+
+```sql
+CREATE ROLE reef_runtime LOGIN NOBYPASSRLS PASSWORD 'replace-with-strong-password';
+GRANT reef_tenant_rls TO reef_runtime;
+```
+
+Then configure the control plane with `GLASSREEF_DB_RUNTIME_URL=postgresql://reef_runtime:<password>@<host>:5432/<db>` (or `postgres.externalRuntimeUrl` in the Helm chart). When `GLASSREEF_DB_RUNTIME_URL` is set, all runtime queries and LangGraph checkpoints use the non-owner `reef_runtime` role, while `list_active_tenant_ids()` (`SECURITY DEFINER`) lets the routine ticker enumerate tenant IDs without bypassing RLS.

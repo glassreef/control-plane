@@ -64,6 +64,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "glassreef-stack.secretName" . }}
                   key: DATABASE_URL
+            {{- if or .Values.postgres.externalRuntimeUrl .Values.secrets.existingSecret }}
+            - name: GLASSREEF_DB_RUNTIME_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: GLASSREEF_DB_RUNTIME_URL
+                  optional: true
+            {{- end }}
             - name: GOOGLE_API_KEY
               valueFrom:
                 secretKeyRef:

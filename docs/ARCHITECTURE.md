@@ -77,7 +77,26 @@ All **10 tenant-scoped tables** in Postgres enforce physical Row-Level Security 
 | `audit_events` | Governance | Append-only SHA-256 hash-chained audit ledger with W3C `trace_id` / `span_id` |
 | `federation_peers` | Federation | Scoped inter-reef A2A & Fernet-encrypted HMAC webhook trust grants (instant revocation) |
 
-*(Note: `peering_invites` and `oauth_pending_states` are intentionally global lookup tables storing only hashed/short-lived tokens so inbound peering redemptions and OAuth/PKCE flows resolve cleanly without bypassing RLS.)*
+*(Note: `peering_invites` and `oauth_pending_states` are intentionally global lookup tables storing only hashed/short-lived tokens so inbound peering redemptions and OAuth/PKCE flows resolve cleanly without bypassing RLS. A narrow `SECURITY DEFINER` function, `list_active_tenant_ids()`, allows the internal routine ticker to enumerate tenant IDs under a `NOBYPASSRLS` runtime login role without reading `tenant_state` payloads.)*
+
+### 3.1 Tenancy Mental Model (`1 Tenant = 1 Human Sponsor / Org Boundary`)
+
+A **tenant** is the hard governance boundary for a single human sponsor or organization (its own Kanban boards, agents, encrypted connector vault, 3-tier memory, audit hash chain, and federation peers).
+
+* **Dedicated vs. shared control plane:** GlassReef defaults to **sovereign self-hosting (`1 Server = 1 Boundary`, Topology C)** via Docker Compose or Helm, while keeping `tenant_id` and `FORCE ROW LEVEL SECURITY` in the core schema so **one codebase** serves both dedicated single-reef installations and multi-tenant SaaS deployments with zero schema forks.
+* **Runtime vs. owner credentials:** `DATABASE_URL` is the schema-owner URL used by `init_db()` for DDL and role/policy setup. For multi-tenant deployments, set `GLASSREEF_DB_RUNTIME_URL` to a dedicated `LOGIN NOBYPASSRLS` Postgres role (member of `reef_tenant_rls`) so runtime queries never hold table-owner privileges; when omitted, `tenant_conn()` falls back to `DATABASE_URL` and drops privileges per transaction via `SET LOCAL ROLE reef_tenant_rls`.
+
+### 3.2 Deployment Isolation Topologies & Security Trade-offs
+
+Operators can deploy `control-plane` in three isolation topologies depending on security and compliance requirements:
+
+| Topology | Compute & DB Layout | What It Protects Against | Honest Caveats / Blast Radius | Best Fit |
+| :--- | :--- | :--- | :--- | :--- |
+| **A. Shared SaaS** | Horizontally scaled Control Plane + **shared Postgres DB** (`FORCE RLS` + `NOBYPASSRLS` via `GLASSREEF_DB_RUNTIME_URL`) | Application-layer bugs (forgotten `WHERE tenant_id`), cross-tenant API/WS leaks, unauthenticated header spoofing, and agent sandbox escapes. | All tenants share one DB runtime role (`reef_tenant_rls`), one vault master key (`GLASSREEF_VAULT_MASTER_KEY`), and DB compute/IOPS (noisy neighbors). A compromised Control Plane process holding the shared DB credential could invoke `set_config('app.current_tenant_id', ...)`. | Multi-tenant SaaS / SMB tier, internal multi-team clusters, and staging/demo environments. |
+| **B. Dedicated Control Plane + Shared Postgres** | Separate Control Plane server per tenant + **shared Postgres DB** | Isolates Python process memory, CPU, secrets in memory, and per-tenant vault keys (`GLASSREEF_VAULT_MASTER_KEY`). | **Important:** If separate Control Plane servers still connect with the **same** `reef_tenant_rls` DB user, a compromised server can still switch `app.current_tenant_id` inside that shared DB. To close this gap without splitting DBs, provision a **per-tenant Postgres role** whose RLS policy is pinned to `current_user` (not a session GUC)—otherwise prefer Topology C. | Transitional isolation only; rarely preferred over Topology C once you are already running dedicated compute. |
+| **C. Dedicated Stack / Silo** *(Default Sovereign Self-Hosted)* | Dedicated Control Plane + **dedicated Postgres DB** (separate Compose stack, Helm namespace, RDS/Cloud SQL DB, or VPC Postgres) + dedicated vault key & evidence bucket | Full physical isolation of compute, memory, credentials, encryption keys, audit ledgers, and DB IOPS—zero cross-tenant blast radius even under full server compromise. | Higher per-tenant infrastructure cost and per-install upgrade management (automated via `deploy/helm/glassreef-stack` or Compose). | Sovereign personal reefs, home labs, enterprise, regulated (FinServ / Healthcare), and VPC-hosted deployments. |
+
+> **Architectural Rule of Thumb:** Use **Topology C** (the default) for sovereign reefs and regulated deployments. Use **Topology A** with `GLASSREEF_DB_RUNTIME_URL` for standard multi-tenant SaaS. If a customer requires dedicated Control Plane compute for security or compliance, pair it with a **dedicated Postgres database (Topology C)** rather than sharing a single DB credential across servers.
 
 ---
 

@@ -30,7 +30,7 @@ def verify_thread_belongs_to_tenant(thread_id: str, tenant_id: str) -> bool:
 
 
 def _database_url() -> str:
-    return (os.getenv("DATABASE_URL") or "").strip()
+    return (os.getenv("GLASSREEF_DB_RUNTIME_URL") or os.getenv("DATABASE_URL") or "").strip()
 
 
 def is_postgres_checkpointing_enabled() -> bool:
@@ -39,7 +39,7 @@ def is_postgres_checkpointing_enabled() -> bool:
 
 @contextlib.asynccontextmanager
 async def open_async_checkpointer() -> AsyncIterator[Any]:
-    """Yield a tenant-ready AsyncPostgresSaver when DATABASE_URL is set, else MemorySaver."""
+    """Yield a tenant-ready AsyncPostgresSaver when Postgres is configured, else MemorySaver."""
     global _PG_SETUP_DONE
     db_url = _database_url()
     if not db_url:
@@ -50,7 +50,13 @@ async def open_async_checkpointer() -> AsyncIterator[Any]:
 
     async with AsyncPostgresSaver.from_conn_string(db_url) as saver:
         if not _PG_SETUP_DONE:
-            await saver.setup()
+            try:
+                await saver.setup()
+            except Exception:
+                # When running with a least-privilege GLASSREEF_DB_RUNTIME_URL,
+                # checkpoint tables may already be provisioned by migrations.
+                if not (os.getenv("GLASSREEF_DB_RUNTIME_URL") or "").strip():
+                    raise
             _PG_SETUP_DONE = True
         yield saver
 
