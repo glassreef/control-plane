@@ -2190,32 +2190,182 @@ async def kanban_add_comment(task_id: str, request: Request, board: str = Query(
 
 
 @app.get("/api/sessions")
-async def list_sessions(profile: str | None = None):
+async def list_sessions(
+    request: Request,
+    profile: str | None = None,
+    archived: str | None = None,
+    include_deleted: bool = False,
+    limit: int | None = None,
+):
+    if include_deleted:
+        _require_tenant_admin(request)
     state = store.load()
     out = []
     for s in state["sessions"].values():
         if profile and s.get("profile") != profile:
             continue
+        is_deleted = bool(s.get("deleted", False))
+        if is_deleted and not include_deleted:
+            continue
+        is_archived = bool(s.get("archived", False))
+        if archived == "exclude" and is_archived:
+            continue
+        if archived == "only" and not is_archived:
+            continue
         msgs = s.get("messages", [])
-        out.append(
-            {
-                "id": s["id"],
-                "session_id": s["id"],
-                "stored_session_id": s["id"],
-                "resolved_id": s["id"],
-                "profile": s["profile"],
-                "profile_name": s["profile"],
-                "source": s.get("source"),
-                "created_source": s.get("source"),
-                "title": s.get("title", "GlassReef Chat"),
-                "preview": msgs[-1]["content"][:160] if msgs else "",
-                "started_at": s.get("created_at", _now_ms()),
-                "last_active": s.get("updated_at", _now_ms()),
-                "ended_at": s.get("updated_at", _now_ms()),
-                "message_count": len(msgs),
-            }
-        )
+        item: dict[str, Any] = {
+            "id": s["id"],
+            "session_id": s["id"],
+            "stored_session_id": s["id"],
+            "resolved_id": s["id"],
+            "profile": s["profile"],
+            "profile_name": s["profile"],
+            "source": s.get("source"),
+            "created_source": s.get("source"),
+            "title": s.get("title", "GlassReef Chat"),
+            "preview": msgs[-1]["content"][:160] if msgs else "",
+            "pinned": bool(s.get("pinned", False)),
+            "archived": is_archived,
+            "revision": int(s.get("revision", 1)),
+            "started_at": s.get("created_at", _now_ms()),
+            "last_active": s.get("updated_at", _now_ms()),
+            "ended_at": s.get("updated_at", _now_ms()),
+            "message_count": len(msgs),
+        }
+        if include_deleted:
+            item["deleted"] = is_deleted
+            item["deleted_at"] = s.get("deleted_at")
+            item["deleted_by"] = s.get("deleted_by")
+        out.append(item)
+    out.sort(key=lambda item: item["last_active"], reverse=True)
+    if limit is not None and limit > 0:
+        out = out[:limit]
     return {"sessions": out}
+
+
+@app.patch("/api/sessions/{session_id}")
+async def patch_session(session_id: str, request: Request):
+    body = await request.json()
+    tenant_id = _request_tenant_id(request)
+    actor_id = _verified_actor_label(request, "operator")
+    state = store.load()
+    s = state["sessions"].get(session_id)
+    if not s or s.get("deleted"):
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    current_rev = int(s.get("revision", 1))
+    expected_rev = body.get("expected_revision")
+    if expected_rev is not None and int(expected_rev) != current_rev:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "session_id": session_id,
+                "revision": current_rev,
+                "detail": "Revision conflict",
+            },
+        )
+
+    prev_archived = bool(s.get("archived", False))
+    if "title" in body and isinstance(body["title"], str) and body["title"].strip():
+        s["title"] = body["title"].strip()
+    if "pinned" in body:
+        s["pinned"] = bool(body["pinned"])
+    if "archived" in body:
+        s["archived"] = bool(body["archived"])
+    s["revision"] = current_rev + 1
+    s["updated_at"] = _now_ms()
+    store.save(state)
+
+    if "archived" in body and bool(body["archived"]) != prev_archived:
+        record_audit_event(
+            tenant_id=tenant_id,
+            dept_id=tenant_id,
+            actor_type="human",
+            actor_id=actor_id,
+            event_type="session.archive" if s["archived"] else "session.restore",
+            target=session_id,
+            risk_tier="write",
+            decision="allow",
+            metadata={"profile": s.get("profile"), "revision": s["revision"]},
+        )
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "revision": s["revision"],
+        "title": s.get("title", "GlassReef Chat"),
+        "pinned": bool(s.get("pinned", False)),
+        "archived": bool(s.get("archived", False)),
+    }
+
+
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    request: Request,
+    expected_revision: int | None = None,
+):
+    """Soft-delete a chat session for governance and compliance retention."""
+    tenant_id = _request_tenant_id(request)
+    actor_id = _verified_actor_label(request, "operator")
+    state = store.load()
+    s = state["sessions"].get(session_id)
+    if not s:
+        return {"ok": True, "session_id": session_id, "deleted": False, "soft_deleted": True}
+    if s.get("deleted"):
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "deleted": True,
+            "soft_deleted": True,
+            "deleted_at": s.get("deleted_at"),
+        }
+
+    current_rev = int(s.get("revision", 1))
+    if expected_revision is not None and int(expected_revision) != current_rev:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "session_id": session_id,
+                "revision": current_rev,
+                "detail": "Revision conflict",
+            },
+        )
+
+    now = _now_ms()
+    s["deleted"] = True
+    s["deleted_at"] = now
+    s["deleted_by"] = actor_id
+    s["archived"] = True
+    s["revision"] = current_rev + 1
+    s["updated_at"] = now
+    state["usage"]["total_sessions"] = sum(
+        1 for sess in state["sessions"].values() if not sess.get("deleted")
+    )
+    store.save(state)
+    record_audit_event(
+        tenant_id=tenant_id,
+        dept_id=tenant_id,
+        actor_type="human",
+        actor_id=actor_id,
+        event_type="session.soft_delete",
+        target=session_id,
+        risk_tier="write",
+        decision="allow",
+        metadata={
+            "profile": s.get("profile"),
+            "title": s.get("title"),
+            "message_count": len(s.get("messages", [])),
+            "deleted_at": now,
+        },
+    )
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "deleted": True,
+        "soft_deleted": True,
+        "deleted_at": now,
+    }
 
 
 @app.get("/api/sessions/{session_id}/messages")
@@ -2752,6 +2902,8 @@ async def api_search_sessions(q: str = Query(""), profile: str | None = None):
     q_low = q.lower().strip()
     hits: list[dict[str, Any]] = []
     for s in state.get("sessions", {}).values():
+        if s.get("deleted"):
+            continue
         if profile and s.get("profile") != profile:
             continue
         for m in s.get("messages", []):
@@ -3345,6 +3497,7 @@ async def gateway_ws(ws: WebSocket):
                         if (
                             existing.get("profile") == profile
                             and not existing.get("archived")
+                            and not existing.get("deleted")
                             and (existing.get("title") or "").strip().lower() == raw_title.lower()
                         ):
                             sid = existing_sid
