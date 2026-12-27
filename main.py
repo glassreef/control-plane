@@ -238,8 +238,9 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
         elif (
             request.method != "OPTIONS"
             and (path.startswith("/api/") or path.startswith("/a2a"))
-            and path not in {"/api/status", "/api/health"}
+            and path not in {"/api/status", "/api/health", "/api/federation/invites/redeem"}
             and not path.startswith("/api/webhooks/")
+            and not (path.startswith("/api/federation/rooms/") and path.endswith("/messages"))
             and is_oidc_enabled()
         ):
             connect_tok = os.getenv("GLASSREEF_CONNECT_API_TOKEN", "").strip()
