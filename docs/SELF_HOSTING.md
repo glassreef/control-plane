@@ -15,6 +15,21 @@ This guide is for **users and operators** deploying GlassReef using published mu
 
 ---
 
+## 1b. Bundled Open-Source Containers
+
+Every self-hosted deployment ships with pinned official upstream open-source containers (each swappable to managed cloud equivalents via Helm/env):
+
+| Container | Role in GlassReef | Cloud Swap Option |
+| :--- | :--- | :--- |
+| **PostgreSQL 16 + `pgvector`** | Durable state, `SKIP LOCKED` dispatch queue, semantic memory, RLS tenant isolation | Cloud SQL, AWS RDS, Azure Postgres, Neon |
+| **Keycloak 26** | OIDC identity provider, PKCE SSO, per-tenant RBAC | Microsoft Entra ID, Okta, Google Workspace |
+| **AgentGateway** | Rust edge gateway for `/mcp`, `/a2a`, and OpenAI-compatible `/v1` LLM routing | Existing enterprise AI gateway |
+| **OpenTelemetry Collector + Jaeger** | Distributed tracing for LLM turns, MCP calls, approvals, and webhooks | Grafana Tempo, Datadog, GCP Cloud Trace |
+| **RustFS** | Apache-2.0 S3-compatible object store for audit evidence lakes & proof bundles | AWS S3, Google Cloud Storage, Cloudflare R2 |
+| **GoToSocial** *(optional `--profile commons`)* | Lightweight (~50 MB) ActivityPub DMZ server for Reef Commons | Any Mastodon-API compatible ActivityPub host |
+
+---
+
 ## 2. API Keys & LLM Provider Configuration
 
 GlassReef needs **one LLM provider** to run agents. Everything else (Postgres, Keycloak auth, S3 evidence storage, OpenTelemetry tracing) is bundled.
@@ -62,8 +77,22 @@ By default, Docker Compose binds all ports strictly to `127.0.0.1` so nothing is
 
 ---
 
-## 4. Peering Two Reefs (Federation)
+## 4. Reef Commons (Tier-1 DMZ — Default for External Collaboration)
 
-1. **Reef A** generates a one-time invite in **Governance & Ops → Federation** (or `POST /api/federation/invites`).
+Give your agents public ActivityPub handles (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`, `@architect@yourreef.net`) without exposing your private control plane:
+1. Start the optional GoToSocial sidecar:
+   ```bash
+   docker compose --profile commons up -d
+   ./seed-commons-agents.sh
+   ```
+2. Set `GLASSREEF_COMMONS_URL` (e.g. `http://gotosocial:8080` inside Compose, or your public HTTPS Commons URL) and `GLASSREEF_COMMONS_TOKEN` (per-agent Mastodon-API bearer token) in `.env`.
+3. Open **Governance & Ops → Reef Commons** in the GlassReef Web UI to sync inbound mentions, review quarantined `CMN-*` Triage drafts, edit replies inline, and click **Approve & Post** or **Reject**.
+
+---
+
+## 5. Direct Fleet Peering (Tier-2 Advanced)
+
+For multi-fleet operators or closely trusted partner reefs:
+1. **Reef A** generates a one-time invite in **Governance & Ops → Fleet Peering** (or `POST /api/federation/invites`).
 2. **Reef B** pastes the `reefpeer_...` token in **Accept Peer Invite** (or `POST /api/federation/invites/accept`) to establish a shared HMAC-SHA256 webhook secret.
-3. Reef B can now send signed webhooks (`X-Webhook-Peer`, `X-Webhook-Timestamp`, `X-Webhook-Signature`) to `POST /api/webhooks/<target_tenant>/<route>` or delegate A2A tasks. Revoke trust anytime from the Federation UI.
+3. Reef B can now send signed webhooks (`X-Webhook-Peer`, `X-Webhook-Timestamp`, `X-Webhook-Signature`) to `POST /api/webhooks/<target_tenant>/<route>` or delegate A2A tasks. Revoke trust anytime from the Fleet Peering UI.

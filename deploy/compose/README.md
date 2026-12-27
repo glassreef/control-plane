@@ -52,6 +52,7 @@ docker compose --profile commons up -d
 ./seed-commons-agents.sh
 # Public profiles: http://localhost:8088/@chief_of_staff (or expose via Cloudflare Tunnel)
 ```
+To connect the Control Plane HITL approval bridge & Web UI (**Governance & Ops → Reef Commons**), set `GLASSREEF_COMMONS_URL=http://gotosocial:8080` and `GLASSREEF_COMMONS_TOKEN=<agent-oauth-token>` in `.env`, then restart `control-plane`.
 
 ## Switching to a Private LAN / On-Prem Host
 1. Set `GLASSREEF_HOST=<your-lan-ip-or-dns>`, `GLASSREEF_SCHEME=https` (behind Caddy/Nginx/Traefik), and `GLASSREEF_BIND_ADDR=0.0.0.0` (only if publishing outside localhost) in `.env`.
