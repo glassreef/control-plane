@@ -3329,7 +3329,61 @@ async def gateway_ws(ws: WebSocket):
                 t.add_done_callback(background_tasks.discard)
 
             # --- 1:1 Sessions & Streaming Chat (LangGraph Fast Path + Managed Agents Sandbox Path) ---
-            elif method in {"session.create", "session.resume"}:
+            elif method == "session.create":
+                state = store.load()
+                profile = params.get("profile") or "reef"
+                raw_title = (params.get("title") or "").strip()
+                source = params.get("source") or "gui"
+                explicit_sid = (params.get("session_id") or "").strip()
+
+                sid: str | None = explicit_sid or None
+                # Titled lookup-or-create: reuse an existing non-archived session with the same
+                # (profile, title) when an explicit non-default title is provided. Omit title
+                # (or pass "New Chat") to always mint a fresh empty session.
+                if not sid and raw_title and raw_title.lower() != "new chat":
+                    for existing_sid, existing in state["sessions"].items():
+                        if (
+                            existing.get("profile") == profile
+                            and not existing.get("archived")
+                            and (existing.get("title") or "").strip().lower() == raw_title.lower()
+                        ):
+                            sid = existing_sid
+                            break
+
+                if not sid:
+                    sid = f"{profile}-{_now_ms()}-{secrets.token_hex(3)}"
+
+                title = raw_title or "New Chat"
+                if sid not in state["sessions"]:
+                    now = _now_ms()
+                    state["sessions"][sid] = {
+                        "id": sid,
+                        "profile": profile,
+                        "title": title,
+                        "source": source,
+                        "created_at": now,
+                        "updated_at": now,
+                        "previous_interaction_id": None,
+                        "environment_id": None,
+                        "messages": [],
+                    }
+                    state["usage"]["total_sessions"] = len(state["sessions"])
+                    store.save(state)
+                await safe_send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "session_id": sid,
+                            "stored_session_id": sid,
+                            "resolved_id": sid,
+                            "profile": profile,
+                            "title": state["sessions"][sid].get("title", title),
+                        },
+                    }
+                )
+
+            elif method == "session.resume":
                 state = store.load()
                 profile = params.get("profile") or "reef"
                 title = params.get("title") or f"{profile} Chat"
@@ -3340,6 +3394,7 @@ async def gateway_ws(ws: WebSocket):
                         "id": sid,
                         "profile": profile,
                         "title": title,
+                        "source": params.get("source") or "gui",
                         "created_at": now,
                         "updated_at": now,
                         "previous_interaction_id": None,
