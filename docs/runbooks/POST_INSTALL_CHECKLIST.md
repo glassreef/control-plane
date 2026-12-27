@@ -36,8 +36,9 @@ docker compose up -d --force-recreate
 ## 2. Create Real Operator Accounts & RBAC Roles (Keycloak 26)
 
 1. Open Keycloak Admin Console (`http://localhost:8081` or `https://auth.yourdomain.com`) and sign in as `admin`.
-2. Select the **`reef`** realm → **Users → Add user**:
+2. Select the **`glassreef`** realm → **Users → Add user**:
    - Create your real account (username + email) and set a strong password under **Credentials**.
+   - Under **Attributes**, add `tenant_id` = `reef-default` (or your tenant slug) so the OIDC JWT includes the required `tenant_id` claim.
 3. Under **Role mapping → Assign role**, grant one of GlassReef's RBAC roles:
    - `owner` / `admin` — Full control (approve skills, manage Blueprints, connect MCP/OAuth apps, approve Reef Commons replies, generate Fleet Peering invites).
    - `member` — Chat with agents, view boards/routines, collaborate in War Room (blocked `403` from admin mutations).
