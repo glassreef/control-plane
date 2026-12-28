@@ -89,6 +89,10 @@ spec:
               value: {{ include "glassreef-stack.reefWebPublicUrl" . | quote }}
             - name: GLASSREEF_GATEWAY_PUBLIC_URL
               value: {{ include "glassreef-stack.gatewayPublicUrl" . | quote }}
+            {{- if .Values.agentgateway.enabled }}
+            - name: GLASSREEF_MCP_EGRESS_URL
+              value: "http://agentgateway-internal:8086"
+            {{- end }}
             - name: GLASSREEF_OIDC_ISSUER
               value: {{ include "glassreef-stack.oidcIssuer" . | quote }}
             - name: GLASSREEF_OIDC_INTERNAL_ISSUER

@@ -7,6 +7,26 @@ config:
   readinessAddr: 127.0.0.1:15021
 
 binds:
+  # Internal-only egress proxy for outbound dynamic Remote MCP (`GLASSREEF_MCP_EGRESS_URL=http://agentgateway:8086`)
+  # Enforces egress header authz + network-level SSRF blocking, strips internal X-GlassReef-* headers, and opens TLS upstream.
+  - port: 8086
+    listeners:
+      - routes:
+          - name: reef-outbound-remote-mcp
+            policies:
+              authorization:
+                rules:
+                  - '"x-glassreef-egress-target" in request.headers && request.headers["x-glassreef-egress-target"] != ""'
+              requestHeaderModifier:
+                remove:
+                  - x-glassreef-egress-target
+                  - x-glassreef-tenant-id
+                  - x-glassreef-mcp-server
+            backends:
+              - dynamic: {}
+                policies:
+                  backendTLS: {}
+
   - port: 8080
     listeners:
       - routes:

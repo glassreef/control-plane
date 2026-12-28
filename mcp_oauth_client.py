@@ -291,12 +291,56 @@ def _origin_tuple(url: str) -> tuple[str, str, int]:
     return (scheme, host, port)
 
 
+def get_mcp_egress_url() -> str:
+    """Return optional AgentGateway internal egress proxy base URL (e.g. http://agentgateway:8086)."""
+    return (os.getenv("GLASSREEF_MCP_EGRESS_URL") or "").strip().rstrip("/")
+
+
+def _resolve_egress_request(
+    url: str,
+    headers: dict[str, str] | None,
+    *,
+    tenant_id: str = "",
+    server_name: str = "",
+) -> tuple[str, dict[str, str]]:
+    """Route validated HTTPS outbound Remote MCP requests through AgentGateway when configured.
+
+    AgentGateway's internal dynamic egress listener (port 8086) terminates the internal HTTP hop,
+    enforces egress authorization + SSRF protection + unified telemetry, strips internal
+    `X-GlassReef-*` headers, and opens TLS (`backendTLS: {}`) upstream to `Host`.
+    """
+    out_headers = dict(headers or {})
+    egress_base = get_mcp_egress_url()
+    if not egress_base:
+        return url, out_headers
+
+    parsed = urllib.parse.urlparse(url)
+    if (parsed.scheme or "").lower() != "https" or not parsed.hostname:
+        return url, out_headers
+
+    host = parsed.hostname
+    port = parsed.port or 443
+    host_header = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    path_and_query = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+
+    out_headers = {k: v for k, v in out_headers.items() if str(k).lower() != "host"}
+    out_headers["Host"] = host_header
+    out_headers["X-GlassReef-Egress-Target"] = host_header
+    if tenant_id:
+        out_headers["X-GlassReef-Tenant-Id"] = tenant_id
+    if server_name:
+        out_headers["X-GlassReef-Mcp-Server"] = server_name
+    return f"{egress_base}{path_and_query}", out_headers
+
+
 async def _safe_mcp_request(
     client: httpx.AsyncClient,
     method: str,
     url: str,
     *,
     max_redirects: int = 3,
+    tenant_id: str = "",
+    server_name: str = "",
     **kwargs: Any,
 ) -> httpx.Response:
     cur_method = method.upper()
@@ -304,10 +348,19 @@ async def _safe_mcp_request(
     req_kwargs = dict(kwargs)
     for hop in range(max_redirects + 1):
         current_url = validate_remote_mcp_url(current_url)
+        target_url, hop_headers = _resolve_egress_request(
+            current_url,
+            req_kwargs.get("headers") if isinstance(req_kwargs.get("headers"), dict) else None,
+            tenant_id=tenant_id,
+            server_name=server_name,
+        )
+        hop_kwargs = dict(req_kwargs)
+        if hop_headers:
+            hop_kwargs["headers"] = hop_headers
         if cur_method == "POST":
-            resp = await client.post(current_url, **req_kwargs)
+            resp = await client.post(target_url, **hop_kwargs)
         else:
-            resp = await client.get(current_url, **req_kwargs)
+            resp = await client.get(target_url, **hop_kwargs)
         if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
             if hop >= max_redirects:
                 raise UnsafeRemoteMcpUrlError("Too many redirects from remote MCP server.")
@@ -932,12 +985,29 @@ async def _mcp_jsonrpc_post(
     srv: dict[str, Any] | None = None,
 ) -> httpx.Response:
     req_headers = dict(headers)
-    resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+    srv_name = str((srv or {}).get("name") or "")
+    resp = await _safe_mcp_request(
+        client,
+        "POST",
+        srv_url,
+        json=payload,
+        headers=req_headers,
+        tenant_id=tenant_id,
+        server_name=srv_name,
+    )
     if resp.status_code == 401 and tenant_id and srv:
         refreshed = await _try_refresh_remote_mcp_oauth(client, tenant_id, srv)
         if refreshed:
             req_headers["Authorization"] = f"Bearer {refreshed}"
-            resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+            resp = await _safe_mcp_request(
+                client,
+                "POST",
+                srv_url,
+                json=payload,
+                headers=req_headers,
+                tenant_id=tenant_id,
+                server_name=srv_name,
+            )
     if _needs_session_handshake(resp):
         init_resp = await _safe_mcp_request(
             client,
@@ -954,12 +1024,22 @@ async def _mcp_jsonrpc_post(
                 },
             },
             headers=req_headers,
+            tenant_id=tenant_id,
+            server_name=srv_name,
         )
         session_id = init_resp.headers.get("mcp-session-id") or init_resp.headers.get("Mcp-Session-Id")
         if session_id:
             req_headers["Mcp-Session-Id"] = session_id
         if 200 <= init_resp.status_code < 300:
-            resp = await _safe_mcp_request(client, "POST", srv_url, json=payload, headers=req_headers)
+            resp = await _safe_mcp_request(
+                client,
+                "POST",
+                srv_url,
+                json=payload,
+                headers=req_headers,
+                tenant_id=tenant_id,
+                server_name=srv_name,
+            )
     return resp
 
 
@@ -1124,6 +1204,7 @@ async def call_remote_mcp_tool(
     auth_mode = str((srv or {}).get("auth_mode") or "oauth2")
     headers = _build_remote_mcp_headers(tenant_id, server_name, auth_mode)
 
+    egress_mode = "agentgateway" if (get_mcp_egress_url() and server_url.lower().startswith("https://")) else "direct"
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
@@ -1152,7 +1233,7 @@ async def call_remote_mcp_tool(
                 risk_tier="write",
                 decision="error",
                 latency_ms=latency_ms,
-                metadata={"server": server_name, "tool": tool_name, "error": type(exc).__name__},
+                metadata={"server": server_name, "tool": tool_name, "egress_mode": egress_mode, "error": type(exc).__name__},
             )
         except Exception:
             pass
@@ -1170,7 +1251,7 @@ async def call_remote_mcp_tool(
             risk_tier="write",
             decision="allow" if ok else "error",
             latency_ms=latency_ms,
-            metadata={"server": server_name, "tool": tool_name, "status_code": resp.status_code},
+            metadata={"server": server_name, "tool": tool_name, "egress_mode": egress_mode, "status_code": resp.status_code},
         )
     except Exception:
         pass

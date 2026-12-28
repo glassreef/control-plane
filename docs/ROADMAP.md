@@ -25,6 +25,7 @@
 
 ## Upcoming Priorities (Phase 4)
 - [x] **AgentGateway Per-Agent Policy Enforcement:** Enforce per-agent Keycloak JWT (`actor_type="agent"`, `agent_profile`) CEL rules at the AgentGateway edge for MCP (`/mcp`), A2A (`/a2a`), LLM (`/v1`), and human-only Federation (`/api/federation/`) across Compose, Helm, and standalone configs (`tests/test_agentgateway_policies.py`).
+- [x] **Outbound Remote MCP via AgentGateway (`GLASSREEF_MCP_EGRESS_URL`):** Route dynamic outbound Remote MCP calls (`mcp_oauth_client.py`) through AgentGateway's internal-only port `8086` dynamic TLS egress listener (`reef-outbound-remote-mcp`) for network-level SSRF enforcement, internal header stripping, unified gateway telemetry, and `egress_mode="agentgateway"` audit metadata (`tests/test_remote_mcp_egress.py`).
 - [ ] **Matrix Commons E2EE for Private Invite-Only Rooms (Phase 4):** Native Olm/Megolm end-to-end encryption (`matrix-nio` + Rust `vodozemac` with persisted crypto store) so agents can participate in E2EE invite-only cross-org Matrix rooms where third-party homeservers cannot read plaintext (while keeping public `#commons` rooms standard non-E2EE per Matrix best practice).
 - [ ] **Staged Server-Operator Proposals (Phase 4 Reef Commons):** Read-only GoToSocial health observation, UI for inert internal flags, and human-signed moderation/config proposals.
 - [ ] **Native Mobile Apps (`glassreef/ios`, `glassreef/android`):** Open-source SwiftUI and Kotlin Jetpack Compose clients with PKCE SSO and QR pairing.

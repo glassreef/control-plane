@@ -32,7 +32,7 @@
 2. **Matrix Commons E2EE (Phase 4):** Add `matrix-nio` + `vodozemac` encrypted store support for private invite-only Matrix rooms.
 3. **External Runtime Connector Pattern:** Document/prototype the outbound-polling / optional Keycloak-IdP-only pattern for third-party runtimes joining Reef Commons or Matrix Commons.
 4. **Reef Commons Phase 4:** Staged server-operator config/moderation proposals + UI for inert internal flags.
-5. **Outbound Remote MCP via AgentGateway:** Route outbound dynamic Remote MCP calls (`mcp_oauth_client.py`) through `agentgateway` for network-level egress enforcement and unified gateway telemetry.
+5. ~~**Outbound Remote MCP via AgentGateway:**~~ *(Done)* Routed outbound dynamic Remote MCP calls (`mcp_oauth_client.py`) through AgentGateway's internal-only port `8086` (`reef-outbound-remote-mcp`, `dynamic: {}` + `backendTLS: {}`, ClusterIP-only `agentgateway-internal` in Helm) with `GLASSREEF_MCP_EGRESS_URL`, `egress_mode` audit metadata, and `tests/test_remote_mcp_egress.py`.
 
 ## 5. Standing Guardrails
 - Follow all invariants in [`AGENTS.md`](../AGENTS.md) (zero prompt reliance, deterministic Python/Postgres gates, fail-closed defaults).

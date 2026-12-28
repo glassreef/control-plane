@@ -186,10 +186,10 @@ def _eval_allow_rules(rules: list[str], env: dict[str, Any]) -> bool:
     return any(_eval_cel(r, env) for r in rules)
 
 
-def _extract_routes(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _extract_routes(cfg: dict[str, Any], port: int = 8080) -> dict[str, dict[str, Any]]:
     routes: dict[str, dict[str, Any]] = {}
     for bind in cfg.get("binds", []):
-        if bind.get("port") != 8080:
+        if bind.get("port") != port:
             continue
         for listener in bind.get("listeners", []):
             for route in listener.get("routes", []):
@@ -234,6 +234,19 @@ def test_agentgateway_policy_parity_across_all_deploy_targets():
     h_mcp = helm_routes["reef-unified-mcp"]["policies"]["mcpAuthorization"]["rules"]
     assert c_mcp == s_mcp, "Compose vs standalone drift on mcpAuthorization"
     assert c_mcp == h_mcp, "Compose vs Helm drift on mcpAuthorization"
+
+    # Outbound dynamic Remote MCP egress proxy (port 8086) parity across Compose, Helm, and standalone
+    c_egress = _extract_routes(yaml.safe_load(COMPOSE_CFG.read_text(encoding="utf-8")), port=8086)["reef-outbound-remote-mcp"]
+    s_egress = _extract_routes(yaml.safe_load(STANDALONE_CFG.read_text(encoding="utf-8")), port=8086)["reef-outbound-remote-mcp"]
+    h_egress = _extract_routes(_load_helm_agentgateway_config(), port=8086)["reef-outbound-remote-mcp"]
+    assert c_egress == s_egress, "Compose vs standalone drift on port 8086 outbound MCP egress"
+    assert c_egress == h_egress, "Compose vs Helm drift on port 8086 outbound MCP egress"
+    assert c_egress["backends"] == [{"dynamic": {}, "policies": {"backendTLS": {}}}]
+    assert set(c_egress["policies"]["requestHeaderModifier"]["remove"]) == {
+        "x-glassreef-egress-target",
+        "x-glassreef-tenant-id",
+        "x-glassreef-mcp-server",
+    }
 
 
 # ---------------------------------------------------------------------------
