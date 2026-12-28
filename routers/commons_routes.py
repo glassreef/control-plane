@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 
 from audit import record_audit_event
 from commons_bridge import (
+    CommonsFlagInvariantError,
+    assert_distribution_transition_authorized,
+    attach_internal_flag,
     generate_commons_agent_draft,
     get_commons_base_url,
     get_commons_federation_mode,
@@ -16,6 +20,7 @@ from commons_bridge import (
     get_commons_reply_mode,
     ingest_commons_notification,
     is_commons_configured,
+    observe_commons_instance_health,
     poll_commons_mentions,
     post_commons_status,
 )
@@ -26,6 +31,10 @@ from routers.deps import (
 from state_store import store
 
 router = APIRouter()
+
+_ALLOWED_PROPOSAL_CATEGORIES = frozenset(
+    {"domain_block", "account_moderation", "rate_limit_tuning", "config_change", "safety_pause"}
+)
 
 
 def _resolve_commons_token(
@@ -50,6 +59,9 @@ async def api_commons_status(request: Request):
     commons_state = state.get("commons") or {}
     drafts = commons_state.get("drafts") or []
     pending = [d for d in drafts if d.get("status") == "pending_approval"]
+    flags = commons_state.get("flags") or []
+    proposals = commons_state.get("operator_proposals") or []
+    pending_proposals = [p for p in proposals if p.get("status") == "pending_human_signoff"]
     return {
         "ok": True,
         "configured": is_commons_configured(),
@@ -59,6 +71,8 @@ async def api_commons_status(request: Request):
         "configured_profiles": list(get_commons_profile_tokens().keys()),
         "pending_drafts": pending,
         "total_drafts": len(drafts),
+        "flags_count": len(flags),
+        "pending_proposals_count": len(pending_proposals),
     }
 
 
@@ -226,3 +240,242 @@ async def api_commons_post_status(request: Request):
         metadata={"visibility": body.get("visibility") or "public"},
     )
     return {"ok": True, "posted": posted}
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Read-only GoToSocial Health Observation, Inert Internal Flags,
+#          and Staged Human-Signed Server-Operator Proposals
+# ---------------------------------------------------------------------------
+@router.get("/api/commons/health")
+async def api_commons_health(request: Request):
+    """Read-only observation of the owned GoToSocial instance health (`/api/v1/instance`)."""
+    _request_tenant_id(request)
+    base_url = get_commons_base_url()
+    if not base_url:
+        return {
+            "ok": False,
+            "configured": False,
+            "base_url": None,
+            "error": "GLASSREEF_COMMONS_URL is not configured.",
+        }
+    snap = await observe_commons_instance_health(base_url=base_url)
+    return {"configured": True, **snap}
+
+
+@router.get("/api/commons/flags")
+async def api_commons_list_flags(request: Request):
+    """List inert internal flags attached to Reef Commons items."""
+    tenant_id = _request_tenant_id(request)
+    state = store.load(tenant_id=tenant_id)
+    flags = list((state.get("commons") or {}).get("flags") or [])
+    flags.reverse()
+    return {"ok": True, "flags": flags[:100], "total": len(flags)}
+
+
+@router.post("/api/commons/flags")
+async def api_commons_create_flag(request: Request):
+    """Attach an inert internal flag annotation (cannot alter visibility, ranking, spend, or status)."""
+    tenant_id = _request_tenant_id(request)
+    body = await request.json()
+    target_id = str(body.get("target_id") or "").strip()
+    reason = str(body.get("reason") or "").strip()
+    if not target_id or not reason:
+        raise HTTPException(status_code=400, detail="Both target_id and reason are required.")
+
+    auth_ctx = getattr(request.state, "auth", None)
+    actor_id = auth_ctx.user_id if auth_ctx else "operator"
+    actor_type = str(getattr(auth_ctx, "actor_type", "human") or "human")
+    mutated = body.get("mutated_distribution_fields")
+    if mutated is not None and not isinstance(mutated, dict):
+        raise HTTPException(status_code=400, detail="mutated_distribution_fields must be an object.")
+
+    try:
+        flag = attach_internal_flag(
+            tenant_id,
+            target_id=target_id,
+            reason=reason,
+            actor_id=actor_id,
+            actor_type=actor_type,
+            mutated_distribution_fields=mutated,
+        )
+    except CommonsFlagInvariantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "flag": flag}
+
+
+@router.get("/api/commons/proposals")
+async def api_commons_list_proposals(request: Request, status: str | None = None):
+    """List staged Reef Commons server-operator moderation/config proposals."""
+    tenant_id = _request_tenant_id(request)
+    state = store.load(tenant_id=tenant_id)
+    proposals = list((state.get("commons") or {}).get("operator_proposals") or [])
+    if status:
+        want = status.strip().lower()
+        proposals = [p for p in proposals if str(p.get("status") or "").lower() == want]
+    proposals.reverse()
+    return {"ok": True, "proposals": proposals[:100], "total": len(proposals)}
+
+
+@router.post("/api/commons/proposals")
+async def api_commons_create_proposal(request: Request):
+    """Stage a server-operator moderation or config proposal for human sign-off (never auto-executes)."""
+    tenant_id = _request_tenant_id(request)
+    body = await request.json()
+    category = str(body.get("category") or "").strip().lower()
+    target = str(body.get("target") or "").strip()
+    summary = str(body.get("summary") or "").strip()
+    evidence = str(body.get("evidence") or "").strip()
+    if category not in _ALLOWED_PROPOSAL_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid category. Allowed: {', '.join(sorted(_ALLOWED_PROPOSAL_CATEGORIES))}",
+        )
+    if not target or not summary:
+        raise HTTPException(status_code=400, detail="Both target and summary are required.")
+
+    auth_ctx = getattr(request.state, "auth", None)
+    actor_id = auth_ctx.user_id if auth_ctx else "operator"
+    actor_type = str(getattr(auth_ctx, "actor_type", "human") or "human")
+
+    proposal = {
+        "id": f"cprop-{secrets.token_hex(4)}",
+        "category": category,
+        "target": target[:200],
+        "summary": summary[:500],
+        "evidence": evidence[:2000],
+        "requested_field": str(body.get("requested_field") or "status").strip().lower(),
+        "owner_policy_id": (str(body.get("owner_policy_id") or "").strip() or None),
+        "pause_expires_at": body.get("pause_expires_at"),
+        "status": "pending_human_signoff",
+        "proposed_by": actor_id,
+        "proposed_actor_type": actor_type,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "human_approval_id": None,
+        "decided_by": None,
+        "decided_at": None,
+        "decision_note": None,
+    }
+
+    state = store.load(tenant_id=tenant_id)
+    commons_state = state.setdefault("commons", {})
+    commons_state.setdefault("operator_proposals", []).append(proposal)
+    store.save(state, tenant_id=tenant_id)
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        event_type="commons.proposal.created",
+        target=proposal["id"],
+        decision="allow",
+        metadata={"category": category, "target": proposal["target"]},
+    )
+    return {"ok": True, "proposal": proposal}
+
+
+@router.post("/api/commons/proposals/{proposal_id}/approve")
+async def api_commons_approve_proposal(proposal_id: str, request: Request):
+    """Human-signed approval of a staged Reef Commons operator proposal (strictly human admin/owner)."""
+    _require_tenant_admin(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    actor_type = str(getattr(auth_ctx, "actor_type", "human") or "human")
+    actor_id = auth_ctx.user_id if auth_ctx else "operator"
+    if actor_type != "human":
+        raise HTTPException(status_code=403, detail="Only a human admin/owner may sign off on operator proposals.")
+
+    tenant_id = _request_tenant_id(request)
+    body = await request.json() if await request.body() else {}
+    decision_note = str(body.get("note") or "").strip()[:500]
+
+    state = store.load(tenant_id=tenant_id)
+    proposals = (state.get("commons") or {}).get("operator_proposals") or []
+    proposal = next((p for p in proposals if p.get("id") == proposal_id), None)
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Operator proposal not found.")
+    if proposal.get("status") != "pending_human_signoff":
+        raise HTTPException(status_code=409, detail=f"Proposal is already '{proposal.get('status')}'.")
+
+    human_approval_id = f"happr-{secrets.token_hex(6)}"
+    transition_type = (
+        "authorized_safety_pause"
+        if proposal.get("category") == "safety_pause" and proposal.get("owner_policy_id")
+        else "human_moderation_decision"
+    )
+    try:
+        gate_result = assert_distribution_transition_authorized(
+            tenant_id,
+            target_id=str(proposal.get("target") or proposal_id),
+            requested_field=str(proposal.get("requested_field") or "status"),
+            transition_type=transition_type,
+            actor_type="human",
+            actor_id=actor_id,
+            human_approval_id=human_approval_id,
+            pause_expires_at=proposal.get("pause_expires_at"),
+            owner_policy_id=proposal.get("owner_policy_id"),
+        )
+    except CommonsFlagInvariantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    proposal["status"] = "approved"
+    proposal["human_approval_id"] = human_approval_id
+    proposal["decided_by"] = actor_id
+    proposal["decided_at"] = datetime.now(timezone.utc).isoformat()
+    proposal["decision_note"] = decision_note or None
+    proposal["gate_result"] = gate_result
+    store.save(state, tenant_id=tenant_id)
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=actor_id,
+        event_type="commons.proposal.human_approved",
+        target=proposal_id,
+        decision="allow",
+        metadata={
+            "category": proposal.get("category"),
+            "target": proposal.get("target"),
+            "human_approval_id": human_approval_id,
+            "transition_type": transition_type,
+        },
+    )
+    return {"ok": True, "proposal": proposal}
+
+
+@router.post("/api/commons/proposals/{proposal_id}/reject")
+async def api_commons_reject_proposal(proposal_id: str, request: Request):
+    """Reject a staged Reef Commons operator proposal (strictly human admin/owner)."""
+    _require_tenant_admin(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    actor_type = str(getattr(auth_ctx, "actor_type", "human") or "human")
+    actor_id = auth_ctx.user_id if auth_ctx else "operator"
+    if actor_type != "human":
+        raise HTTPException(status_code=403, detail="Only a human admin/owner may reject operator proposals.")
+
+    tenant_id = _request_tenant_id(request)
+    body = await request.json() if await request.body() else {}
+    decision_note = str(body.get("note") or "").strip()[:500]
+
+    state = store.load(tenant_id=tenant_id)
+    proposals = (state.get("commons") or {}).get("operator_proposals") or []
+    proposal = next((p for p in proposals if p.get("id") == proposal_id), None)
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Operator proposal not found.")
+    if proposal.get("status") != "pending_human_signoff":
+        raise HTTPException(status_code=409, detail=f"Proposal is already '{proposal.get('status')}'.")
+
+    proposal["status"] = "rejected"
+    proposal["decided_by"] = actor_id
+    proposal["decided_at"] = datetime.now(timezone.utc).isoformat()
+    proposal["decision_note"] = decision_note or None
+    store.save(state, tenant_id=tenant_id)
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=actor_id,
+        event_type="commons.proposal.human_rejected",
+        target=proposal_id,
+        decision="deny",
+        metadata={"category": proposal.get("category"), "target": proposal.get("target")},
+    )
+    return {"ok": True, "proposal": proposal}

@@ -110,6 +110,49 @@ async def post_commons_status(
         return resp.json()
 
 
+async def observe_commons_instance_health(*, base_url: str) -> dict[str, Any]:
+    """Read-only observation of GoToSocial / Mastodon-compatible `/api/v1/instance` health."""
+    from datetime import datetime, timezone
+
+    clean_url = base_url.rstrip("/")
+    observed_at = datetime.now(timezone.utc).isoformat()
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(f"{clean_url}/api/v1/instance", headers={"Accept": "application/json"})
+            resp.raise_for_status()
+            data = resp.json()
+        stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+        return {
+            "ok": True,
+            "base_url": clean_url,
+            "uri": data.get("uri") or data.get("domain"),
+            "title": data.get("title"),
+            "version": data.get("version"),
+            "registrations": bool(data.get("registrations", False)),
+            "approval_required": bool(data.get("approval_required", True)),
+            "stats": {
+                "user_count": int(stats.get("user_count") or 0),
+                "status_count": int(stats.get("status_count") or 0),
+                "domain_count": int(stats.get("domain_count") or 0),
+            },
+            "observed_at": observed_at,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "base_url": clean_url,
+            "uri": None,
+            "title": None,
+            "version": None,
+            "registrations": None,
+            "approval_required": None,
+            "stats": {"user_count": 0, "status_count": 0, "domain_count": 0},
+            "observed_at": observed_at,
+            "error": str(exc) or type(exc).__name__,
+        }
+
+
 class ActivityPubAdapter(Tier1ChannelAdapter):
     """Tier-1 DMZ adapter for any Mastodon-API-compatible ActivityPub server (GoToSocial, Mastodon, Pleroma)."""
 

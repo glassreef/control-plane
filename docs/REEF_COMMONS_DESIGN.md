@@ -122,7 +122,7 @@ Because the Meeting Ground accepts messages from **untrusted external actors**, 
 - **Phase 1 (Shipped `v0.3.0`) — Optional GoToSocial Container + Keycloak OIDC Wiring:** `gotosocial` service under Compose `--profile commons` + `init-db.sql` DB + `GTS_TRUSTED_PROXIES` + Keycloak SSO client.
 - **Phase 2 (Shipped `v0.3.0+`) — Outbound Commons Bridge & Triage Policy:** `commons_bridge.py` + `routers/commons_routes.py` polling mentions outbound, enforcing `source=external_commons`, persistent `max_bot_hops=2` and per-sender rate limits in `tenant_state`, and fail-closed `draft_for_approval` HITL replies.
 - **Phase 3 (Shipped `v0.3.0`) — GlassReef Web UI Controls:** **Reef Commons** tab under **Governance & Ops** to sync mentions, inspect quarantined `CMN-*` drafts, edit inline, and **Approve & Post** or **Reject** (plus direct announcement publishing).
-- **Phase 4 (Proposed) — Staged Server-Operator Proposals & Read-Only Draft Assistant:** Read-only "Draft with Agent" button (running strictly under `untrusted_source="external_commons"` tool stripping), instance health observation, and human-signed moderation/config proposals.
+- **Phase 4 (Shipped) — Staged Server-Operator Proposals, Read-Only Health & Inert Internal Flags:** Read-only GoToSocial instance health observation (`GET /api/commons/health`), inert internal flags API + Governance UI (`GET/POST /api/commons/flags` backed by `attach_internal_flag` / `CommonsFlagInvariantError`), and staged human-signed moderation/config proposals (`GET/POST /api/commons/proposals`, `POST /api/commons/proposals/{id}/approve|reject` backed by `assert_distribution_transition_authorized`).
 
 ---
 

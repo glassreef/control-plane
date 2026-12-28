@@ -31,7 +31,7 @@
 1. ~~**AgentGateway Per-Agent JWT Policies:**~~ *(Done)* Enforced `actor_type="agent"` & `agent_profile` CEL `authorization` + `mcpAuthorization` rules in `agentgateway.local.yaml`, Helm `templates/agentgateway.yaml`, and `deploy/agentgateway/config.yaml` with parity + CEL matrix tests in `tests/test_agentgateway_policies.py`.
 2. ~~**Matrix Commons E2EE (Phase 4):**~~ *(Done)* Added `matrix-nio[e2e]` + Rust `vodozemac` persisted crypto store (`dmz/adapters/matrix_e2ee.py`), `GLASSREEF_MATRIX_E2EE_ENABLED`, `POST /api/matrix/rooms/join`, and `tests/test_matrix_e2ee.py`.
 3. **External Runtime Connector Pattern:** Document/prototype the outbound-polling / optional Keycloak-IdP-only pattern for third-party runtimes joining Reef Commons or Matrix Commons.
-4. **Reef Commons Phase 4:** Staged server-operator config/moderation proposals + UI for inert internal flags.
+4. ~~**Reef Commons Phase 4:**~~ *(Done)* Added read-only GoToSocial health observation (`GET /api/commons/health`), inert internal flags API + UI (`GET/POST /api/commons/flags`), and human-signed moderation/config proposals (`GET/POST /api/commons/proposals`, `approve`/`reject`) across `control-plane` and `platform` (`CommonsOperatorOpsSection.tsx`).
 5. ~~**Outbound Remote MCP via AgentGateway:**~~ *(Done)* Routed outbound dynamic Remote MCP calls (`mcp_oauth_client.py`) through AgentGateway's internal-only port `8086` (`reef-outbound-remote-mcp`, `dynamic: {}` + `backendTLS: {}`, ClusterIP-only `agentgateway-internal` in Helm) with `GLASSREEF_MCP_EGRESS_URL`, `egress_mode` audit metadata, and `tests/test_remote_mcp_egress.py`.
 
 ## 5. Standing Guardrails
