@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -218,12 +219,133 @@ def oidc_internal_issuer() -> str:
     return (os.getenv("GLASSREEF_OIDC_INTERNAL_ISSUER") or oidc_issuer()).strip().rstrip("/")
 
 
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def clear_oidc_discovery_cache() -> None:
+    """Test helper to clear cached OIDC discovery documents."""
+    with _DISCOVERY_LOCK:
+        _DISCOVERY_CACHE.clear()
+
+
+def _rewrite_issuer_prefix(url: str, from_base: str, to_base: str) -> str:
+    clean = (url or "").strip()
+    fb = (from_base or "").strip().rstrip("/")
+    tb = (to_base or "").strip().rstrip("/")
+    if clean and fb and tb and fb != tb and clean.startswith(fb):
+        return tb + clean[len(fb):]
+    return clean
+
+
+def get_oidc_discovery_document(
+    issuer: str | None = None,
+    *,
+    ttl_sec: int = 3600,
+) -> dict[str, Any]:
+    """Fetch and TTL-cache `{issuer}/.well-known/openid-configuration` (returns `{}` if unreachable)."""
+    base = (issuer or oidc_internal_issuer() or oidc_issuer()).strip().rstrip("/")
+    if not base or os.getenv("GLASSREEF_OIDC_DISABLE_DISCOVERY", "").strip().lower() in {"1", "true", "yes"}:
+        return {}
+
+    now = time.time()
+    with _DISCOVERY_LOCK:
+        cached = _DISCOVERY_CACHE.get(base)
+        if cached and cached[0] > now:
+            return dict(cached[1])
+
+    doc: dict[str, Any] = {}
+    cache_ttl = 60.0
+    try:
+        resp = httpx.get(f"{base}/.well-known/openid-configuration", timeout=2.0)
+        if resp.status_code == 200:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                doc = parsed
+                cache_ttl = float(max(30, ttl_sec))
+    except Exception:
+        doc = {}
+
+    with _DISCOVERY_LOCK:
+        _DISCOVERY_CACHE[base] = (now + cache_ttl, doc)
+    return dict(doc)
+
+
+def _fallback_oidc_endpoint(base: str, kind: str) -> str:
+    iss = (base or "").strip().rstrip("/")
+    ptype = _infer_provider_type(iss)
+    if ptype == "keycloak":
+        suffix = {"authorize": "auth", "token": "token", "end_session": "logout"}[kind]
+        return f"{iss}/protocol/openid-connect/{suffix}"
+    if ptype == "entra":
+        root = iss[:-5] if iss.endswith("/v2.0") else iss
+        suffix = {"authorize": "authorize", "token": "token", "end_session": "logout"}[kind]
+        return f"{root}/oauth2/v2.0/{suffix}"
+    if ptype == "okta":
+        suffix = {"authorize": "authorize", "token": "token", "end_session": "logout"}[kind]
+        return f"{iss}/v1/{suffix}"
+    if ptype == "google":
+        if kind == "authorize":
+            return "https://accounts.google.com/o/oauth2/v2/auth"
+        if kind == "token":
+            return "https://oauth2.googleapis.com/token"
+        return ""
+    suffix = {"authorize": "authorize", "token": "token", "end_session": "logout"}[kind]
+    return f"{iss}/oauth2/{suffix}"
+
+
 def oidc_token_endpoint() -> str:
-    return f"{oidc_internal_issuer()}/protocol/openid-connect/token"
+    override = (os.getenv("GLASSREEF_OIDC_TOKEN_ENDPOINT") or "").strip()
+    if override:
+        return override
+    internal = oidc_internal_issuer()
+    public = oidc_issuer()
+    doc = get_oidc_discovery_document(internal)
+    discovered = str(doc.get("token_endpoint") or "").strip()
+    if discovered:
+        return _rewrite_issuer_prefix(discovered, public, internal)
+    return _fallback_oidc_endpoint(internal, "token")
 
 
 def oidc_authorize_endpoint() -> str:
-    return f"{oidc_issuer()}/protocol/openid-connect/auth"
+    override = (os.getenv("GLASSREEF_OIDC_AUTHORIZE_ENDPOINT") or "").strip()
+    if override:
+        return override
+    internal = oidc_internal_issuer()
+    public = oidc_issuer()
+    doc = get_oidc_discovery_document(internal)
+    discovered = str(doc.get("authorization_endpoint") or "").strip()
+    if discovered:
+        return _rewrite_issuer_prefix(discovered, internal, public)
+    return _fallback_oidc_endpoint(public, "authorize")
+
+
+def oidc_end_session_endpoint() -> str:
+    override = (os.getenv("GLASSREEF_OIDC_END_SESSION_ENDPOINT") or "").strip()
+    if override:
+        return override
+    internal = oidc_internal_issuer()
+    public = oidc_issuer()
+    doc = get_oidc_discovery_document(internal)
+    discovered = str(doc.get("end_session_endpoint") or "").strip()
+    if discovered:
+        return _rewrite_issuer_prefix(discovered, internal, public)
+    return _fallback_oidc_endpoint(public, "end_session")
+
+
+def build_oidc_end_session_url(
+    *,
+    post_logout_redirect_uri: str | None = None,
+    client_id: str | None = None,
+) -> str | None:
+    """Build a provider-agnostic OIDC RP-Initiated Logout URL."""
+    endpoint = oidc_end_session_endpoint()
+    if not endpoint:
+        return None
+    params: dict[str, str] = {"client_id": (client_id or oidc_client_id()).strip()}
+    if post_logout_redirect_uri and post_logout_redirect_uri.strip():
+        params["post_logout_redirect_uri"] = post_logout_redirect_uri.strip()
+    return f"{endpoint}?{urllib.parse.urlencode(params)}"
 
 
 def _format_bearer_payload(tok_data: dict[str, Any]) -> dict[str, Any]:

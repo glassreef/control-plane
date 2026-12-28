@@ -11,6 +11,7 @@ RUN uv export --frozen --no-dev --no-emit-project -o /tmp/requirements.txt \
 
 COPY skills ./skills
 COPY blueprints ./blueprints
+COPY adapters ./adapters
 COPY dmz ./dmz
 COPY routers ./routers
 COPY audit.py auth.py blueprints.py commons_bridge.py matrix_bridge.py db.py dispatch_queue.py federation.py gates.py llm_adapter.py mcp_servers.py otel.py s3_compat.py vault.py oauth_providers.py mcp_oauth_client.py sandbox_jobs.py factory_pipeline.py state_store.py curator_graph.py langgraph_checkpointer.py langgraph_engine.py main.py ./

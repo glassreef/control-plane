@@ -250,31 +250,18 @@ async def trigger_existing_job(
     public_base_url: str,
     local_executor: Callable[[str, str], Awaitable[None]],
 ) -> bool:
-    """Trigger Cloud Tasks (or local bounded worker) for an already-persisted queued job."""
-    queue_path = os.getenv("CLOUD_TASKS_QUEUE", CLOUD_TASKS_QUEUE).strip()
+    """Trigger the configured `DispatchBackend` (Cloud Tasks, local worker, or custom adapter)."""
+    from adapters.dispatch import get_dispatch_backend
+
     base = (public_base_url or PUBLIC_BASE_URL).strip().rstrip("/")
-    if queue_path and base:
-        try:
-            await _enqueue_cloud_task(
-                job_id=job_id,
-                tenant_id=tenant_id,
-                public_base_url=base,
-                queue_path=queue_path,
-            )
-            return True
-        except Exception as exc:
-            logger.warning("Cloud Tasks enqueue failed for %s (%s); falling back to local worker", job_id, exc)
-
-    async def _bounded_run() -> None:
-        async with _get_local_semaphore():
-            await local_executor(tenant_id, job_id)
-
-    try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_bounded_run())
-    except RuntimeError:
-        return False
-    return True
+    backend = get_dispatch_backend()
+    return await backend.enqueue(
+        job_id=job_id,
+        tenant_id=tenant_id,
+        public_base_url=base,
+        signature=sign_dispatch_job(job_id, tenant_id),
+        local_executor=local_executor,
+    )
 
 
 async def enqueue_and_trigger_dispatch(

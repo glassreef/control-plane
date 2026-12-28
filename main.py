@@ -28,6 +28,7 @@ from audit import (
 )
 from auth import (
     build_keycloak_authorize_url,
+    build_oidc_end_session_url,
     exchange_keycloak_code,
     exchange_keycloak_password,
     is_oidc_enabled,
@@ -1191,23 +1192,19 @@ async def auth_native_refresh(request: Request):
 @app.post("/auth/logout")
 async def auth_logout(request: Request):
     """Clear the `reef_session` HttpOnly cookie and return an OIDC end_session_endpoint URL if configured."""
-    import urllib.parse
-
     body = await _safe_json_body(request)
     requested_redirect = str(body.get("post_logout_redirect_uri") or "").strip()
     end_session_url: str | None = None
     if is_oidc_enabled():
-        iss = oidc_issuer()
-        if iss:
-            params: dict[str, str] = {"client_id": oidc_client_id()}
-            post_logout = (
-                requested_redirect
-                if (requested_redirect and _is_allowed_client_redirect(requested_redirect))
-                else (os.getenv("GLASSREEF_WEB_PUBLIC_URL") or WEB_PUBLIC_URL or "").strip()
-            )
-            if post_logout:
-                params["post_logout_redirect_uri"] = post_logout
-            end_session_url = f"{iss}/protocol/openid-connect/logout?{urllib.parse.urlencode(params)}"
+        post_logout = (
+            requested_redirect
+            if (requested_redirect and _is_allowed_client_redirect(requested_redirect))
+            else (os.getenv("GLASSREEF_WEB_PUBLIC_URL") or WEB_PUBLIC_URL or "").strip()
+        )
+        end_session_url = build_oidc_end_session_url(
+            post_logout_redirect_uri=post_logout or None,
+            client_id=oidc_client_id(),
+        )
     resp = JSONResponse({"ok": True, "logged_out": True, "end_session_url": end_session_url})
     resp.delete_cookie(
         key="reef_session",

@@ -13,14 +13,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import secrets
 import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from google.cloud import storage
-
+from adapters.blob_store import get_blob_store
 from db import DEFAULT_TENANT_ID, is_postgres_enabled, tenant_conn
 from otel import current_trace_context, start_reef_span
 
@@ -370,37 +368,17 @@ def export_audit_batch_to_gcs(tenant_id: str = DEFAULT_TENANT_ID, *, limit: int 
         "exported_at": _now_iso(),
     }
 
-    backend = os.getenv("GLASSREEF_EVIDENCE_BACKEND", "").strip().lower()
-    bucket_name = (os.getenv("GCS_BUCKET") or os.getenv("GLASSREEF_STATE_BUCKET") or "").strip()
-    s3_bucket = os.getenv("GLASSREEF_S3_BUCKET", "").strip()
-    evidence_dir = os.getenv("GLASSREEF_EVIDENCE_DIR", "").strip()
-    use_gcs = (backend == "gcs") or (not backend and bool(bucket_name))
-    use_s3 = (backend == "s3") or (not backend and not bucket_name and bool(s3_bucket))
-
-    if use_s3 and s3_bucket:
-        from s3_compat import s3_put_object
-
-        artifact_uri = s3_put_object(s3_bucket, rel_path, jsonl, content_type="application/x-ndjson")
-        s3_put_object(s3_bucket, f"{rel_path}.manifest.json", json.dumps(manifest, indent=2), content_type="application/json")
-    elif use_gcs and bucket_name:
-        client = storage.Client()
-        bucket = client.bucket(bucket_name)
-        bucket.blob(rel_path).upload_from_string(jsonl, content_type="application/x-ndjson")
-        bucket.blob(f"{rel_path}.manifest.json").upload_from_string(
-            json.dumps(manifest, indent=2), content_type="application/json"
-        )
-        artifact_uri = f"gs://{bucket_name}/{rel_path}"
-    elif evidence_dir or backend == "local":
-        from pathlib import Path
-
-        root = Path(evidence_dir or "/var/lib/reef/evidence")
-        target = root / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(jsonl, encoding="utf-8")
-        (root / f"{rel_path}.manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        artifact_uri = f"file://{target}"
-    else:
-        artifact_uri = f"memory://{rel_path}"
+    blob_store = get_blob_store()
+    artifact_uri = blob_store.put_bytes(
+        rel_path,
+        jsonl.encode("utf-8"),
+        content_type="application/x-ndjson",
+    )
+    blob_store.put_bytes(
+        f"{rel_path}.manifest.json",
+        json.dumps(manifest, indent=2).encode("utf-8"),
+        content_type="application/json",
+    )
 
     return {
         "ok": True,
