@@ -7,6 +7,7 @@ Provides narrow, swappable interfaces for the non-wire-standard integration plan
 """
 
 from adapters.blob_store import (
+    AzureBlobStore,
     BlobStore,
     GcsBlobStore,
     LocalFileBlobStore,
@@ -26,6 +27,7 @@ from adapters.dispatch import (
 )
 from adapters.sandbox import (
     CloudRunSandboxRunner,
+    KubernetesJobSandboxRunner,
     LocalSubprocessSandboxRunner,
     SandboxJobSpec,
     SandboxRunner,
@@ -35,11 +37,13 @@ from adapters.sandbox import (
 )
 
 __all__ = [
+    "AzureBlobStore",
     "BlobStore",
     "CloudRunSandboxRunner",
     "CloudTasksDispatcher",
     "DispatchBackend",
     "GcsBlobStore",
+    "KubernetesJobSandboxRunner",
     "LocalAsyncDispatcher",
     "LocalFileBlobStore",
     "LocalSubprocessSandboxRunner",

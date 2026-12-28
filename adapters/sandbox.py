@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from adapters.blob_store import GcsBlobStore, LocalFileBlobStore
+from adapters.blob_store import GcsBlobStore, LocalFileBlobStore, get_blob_store
 
 logger = logging.getLogger("reef.adapters.sandbox")
 
@@ -261,6 +261,157 @@ class CloudRunSandboxRunner(SandboxRunner):
         }
 
 
+class KubernetesJobSandboxRunner(SandboxRunner):
+    """Native Kubernetes `batch/v1` Job sandbox runner (EKS, AKS, GKE, OrbStack, k3s).
+
+    Supports Firecracker / gVisor microVM isolation via `GLASSREEF_K8S_SANDBOX_RUNTIME_CLASS`
+    (e.g. `kata`, `gvisor`, `firecracker`) and stores results via the configured `BlobStore`.
+    """
+
+    _SA_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+    _SA_CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+
+    @property
+    def backend_name(self) -> str:
+        return "k8s"
+
+    def _k8s_config(self) -> tuple[str, str, str | bool]:
+        api_url = (os.getenv("GLASSREEF_K8S_API_URL") or "").strip().rstrip("/")
+        if not api_url:
+            host = os.getenv("KUBERNETES_SERVICE_HOST", "").strip()
+            port = os.getenv("KUBERNETES_SERVICE_PORT", "443").strip()
+            if host:
+                api_url = f"https://{host}:{port}"
+        token = (os.getenv("GLASSREEF_K8S_TOKEN") or "").strip()
+        if not token and os.path.exists(self._SA_TOKEN_PATH):
+            with open(self._SA_TOKEN_PATH, "r", encoding="utf-8") as fh:
+                token = fh.read().strip()
+        verify: str | bool = self._SA_CA_PATH if os.path.exists(self._SA_CA_PATH) else True
+        return api_url, token, verify
+
+    def build_job_manifest(self, spec: SandboxJobSpec) -> dict[str, Any]:
+        namespace = (os.getenv("GLASSREEF_K8S_SANDBOX_NAMESPACE") or "default").strip()
+        image = (os.getenv("GLASSREEF_K8S_SANDBOX_IMAGE") or "python:3.12-slim").strip()
+        cpu_limit = (os.getenv("GLASSREEF_K8S_SANDBOX_CPU_LIMIT") or "1").strip()
+        mem_limit = (os.getenv("GLASSREEF_K8S_SANDBOX_MEMORY_LIMIT") or "1Gi").strip()
+        runtime_class = (os.getenv("GLASSREEF_K8S_SANDBOX_RUNTIME_CLASS") or "").strip()
+
+        safe_run = re.sub(r"[^a-z0-9-]", "-", spec.run_id.lower()).strip("-")[:48] or "run"
+        job_name = f"reef-sbx-{safe_run}"[:63].rstrip("-")
+
+        pod_spec: dict[str, Any] = {
+            "restartPolicy": "Never",
+            "automountServiceAccountToken": False,
+            "securityContext": {
+                "runAsNonRoot": True,
+                "runAsUser": 1000,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [
+                {
+                    "name": "sandbox",
+                    "image": image,
+                    "command": ["sh", "-lc", spec.command],
+                    "env": [
+                        {"name": "GLASSREEF_SANDBOX_RUN_ID", "value": spec.run_id},
+                        {"name": "GLASSREEF_SANDBOX_TENANT_ID", "value": spec.tenant_id},
+                        {"name": "GLASSREEF_SANDBOX_REPO_URL", "value": spec.repo_url},
+                        {"name": "GLASSREEF_SANDBOX_REF", "value": spec.git_ref},
+                        {"name": "GLASSREEF_SANDBOX_RESULT_BLOB", "value": spec.result_blob},
+                    ],
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                    "resources": {
+                        "requests": {"cpu": "100m", "memory": "128Mi"},
+                        "limits": {"cpu": cpu_limit, "memory": mem_limit},
+                    },
+                }
+            ],
+        }
+        if runtime_class:
+            pod_spec["runtimeClassName"] = runtime_class
+
+        return {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": {
+                "name": job_name,
+                "namespace": namespace,
+                "labels": {
+                    "app.kubernetes.io/part-of": "glassreef",
+                    "app.kubernetes.io/component": "sandbox-job",
+                    "glassreef.dev/run-id": safe_run,
+                },
+            },
+            "spec": {
+                "backoffLimit": 0,
+                "activeDeadlineSeconds": max(30, int(spec.timeout_seconds)),
+                "ttlSecondsAfterFinished": 300,
+                "template": {"spec": pod_spec},
+            },
+        }
+
+    async def launch(self, spec: SandboxJobSpec) -> dict[str, Any]:
+        api_url, token, verify = self._k8s_config()
+        if not api_url or not token:
+            return {
+                "ok": False,
+                "status_code": 501,
+                "runId": spec.run_id,
+                "tenantId": spec.tenant_id,
+                "error": (
+                    "Kubernetes API credentials not available (run inside K8s with a ServiceAccount "
+                    "or set GLASSREEF_K8S_API_URL and GLASSREEF_K8S_TOKEN)."
+                ),
+            }
+
+        manifest = self.build_job_manifest(spec)
+        namespace = manifest["metadata"]["namespace"]
+        job_name = manifest["metadata"]["name"]
+        url = f"{api_url}/apis/batch/v1/namespaces/{namespace}/jobs"
+        async with httpx.AsyncClient(timeout=20.0, verify=verify) as client:
+            resp = await client.post(
+                url,
+                json=manifest,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            )
+        if resp.status_code not in (200, 201, 202):
+            return {
+                "ok": False,
+                "runId": spec.run_id,
+                "tenantId": spec.tenant_id,
+                "error": f"Kubernetes Job launch failed (HTTP {resp.status_code}): {resp.text[:300]}",
+            }
+        return {
+            "ok": True,
+            "runId": spec.run_id,
+            "tenantId": spec.tenant_id,
+            "jobName": job_name,
+            "namespace": namespace,
+            "runtimeClass": manifest["spec"]["template"]["spec"].get("runtimeClassName"),
+            "status": "running",
+            "resultBlob": spec.result_blob,
+            "backend": "k8s",
+        }
+
+    def get_result(self, *, tenant_id: str, run_id: str, result_blob: str) -> dict[str, Any]:
+        blob_store = get_blob_store()
+        raw = blob_store.get_bytes(result_blob)
+        if raw is None:
+            return {"ok": True, "runId": run_id, "tenantId": tenant_id, "status": "running", "backend": "k8s"}
+        data = json.loads(raw.decode("utf-8"))
+        return {
+            "ok": True,
+            "runId": run_id,
+            "tenantId": tenant_id,
+            "status": data.get("status", "completed"),
+            "artifact": data,
+            "backend": "k8s",
+        }
+
+
 def register_sandbox_runner(name: str, runner: SandboxRunner) -> None:
     key = (name or "").strip().lower()
     if not key:
@@ -310,6 +461,8 @@ def get_sandbox_runner(backend_override: str | None = None) -> SandboxRunner:
             return LocalSubprocessSandboxRunner()
         if low == "cloud_run":
             return CloudRunSandboxRunner()
+        if low in {"k8s", "kubernetes", "k8s_job"}:
+            return KubernetesJobSandboxRunner()
 
     if not os.getenv("GCS_BUCKET", "").strip():
         return LocalSubprocessSandboxRunner()
