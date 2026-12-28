@@ -9,6 +9,12 @@ from typing import Any
 
 import httpx
 
+from dmz.adapters.matrix_e2ee import (
+    get_matrix_e2ee_status,
+    is_matrix_e2ee_enabled,
+    send_matrix_room_message_e2ee,
+    sync_matrix_rooms_e2ee,
+)
 from dmz.base import (
     DmzChannelCapabilities,
     InboundDmzMessage,
@@ -68,7 +74,20 @@ async def sync_matrix_rooms(
     since: str | None = None,
     timeout_ms: int = 0,
 ) -> tuple[str | None, list[tuple[str, dict[str, Any]]]]:
-    """Outbound Matrix Client-Server `/_matrix/client/v3/sync` poll for joined room timeline events."""
+    """Outbound Matrix Client-Server `/_matrix/client/v3/sync` poll for joined room timeline events.
+
+    When `GLASSREEF_MATRIX_E2EE_ENABLED=true`, delegates to `matrix-nio` + `vodozemac` so
+    encrypted `m.room.encrypted` (Megolm) events in private invite-only rooms are decrypted
+    before entering GlassReef's deterministic DMZ quarantine pipeline.
+    """
+    if is_matrix_e2ee_enabled():
+        return await sync_matrix_rooms_e2ee(
+            base_url=base_url,
+            access_token=access_token,
+            since=since,
+            timeout_ms=timeout_ms,
+        )
+
     params: dict[str, str] = {"timeout": str(max(0, int(timeout_ms)))}
     if since:
         params["since"] = since
@@ -98,7 +117,17 @@ async def send_matrix_room_message(
     in_reply_to_event_id: str | None = None,
     msgtype: str = "m.text",
 ) -> dict[str, Any]:
-    """Send an approved message to a Matrix room via `/_matrix/client/v3/rooms/{roomId}/send/m.room.message/{txnId}`."""
+    """Send an approved message to a Matrix room (auto-encrypts E2EE rooms when E2EE is enabled)."""
+    if is_matrix_e2ee_enabled():
+        return await send_matrix_room_message_e2ee(
+            base_url=base_url,
+            access_token=access_token,
+            room_id=room_id,
+            body_text=body_text,
+            in_reply_to_event_id=in_reply_to_event_id,
+            msgtype=msgtype,
+        )
+
     encoded_room = urllib.parse.quote(room_id, safe="")
     txn_id = f"gr_{secrets.token_hex(8)}"
     payload: dict[str, Any] = {
@@ -174,6 +203,7 @@ class MatrixAdapter(Tier1ChannelAdapter):
             "base_url": get_matrix_base_url() or None,
             "matrix_url": get_matrix_base_url() or None,
             "bot_user_id": get_matrix_bot_user_id() or None,
+            **get_matrix_e2ee_status(),
         }
 
     def resolve_sync_targets(
@@ -221,6 +251,7 @@ class MatrixAdapter(Tier1ChannelAdapter):
             raw_metadata={
                 "event_type": str(event.get("type") or ""),
                 "bot_user_id": (bot_user_id or get_matrix_bot_user_id()).strip(),
+                "e2ee": bool(content.get("org.glassreef.e2ee")),
             },
         )
 
@@ -277,8 +308,9 @@ class MatrixAdapter(Tier1ChannelAdapter):
         return f"[Matrix] {msg.sender_id}: {msg.text[:64] or 'Message'}"
 
     def format_card_body(self, msg: InboundDmzMessage) -> str:
+        e2ee_badge = " · `E2EE Megolm`" if msg.raw_metadata.get("e2ee") else ""
         return (
-            f"**Source:** `external_commons` (Matrix Commons DMZ Quarantine)\n"
+            f"**Source:** `external_commons` (Matrix Commons DMZ Quarantine{e2ee_badge})\n"
             f"**Room:** `{msg.room_id}`\n"
             f"**From:** `{msg.sender_id}` (`bot={msg.sender_is_bot}`)\n"
             f"**Event ID:** `{msg.message_id}`\n\n"
@@ -293,6 +325,7 @@ class MatrixAdapter(Tier1ChannelAdapter):
         draft["in_reply_to_event_id"] = msg.message_id
         draft["sender_mxid"] = msg.sender_id
         draft["incoming_text"] = msg.text[:1000]
+        draft["e2ee"] = bool(msg.raw_metadata.get("e2ee"))
         return draft
 
     def draft_system_prompt(self, draft: dict[str, Any]) -> str:

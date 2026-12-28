@@ -13,8 +13,10 @@ from matrix_bridge import (
     generate_matrix_agent_draft,
     get_matrix_base_url,
     get_matrix_bot_user_id,
+    get_matrix_e2ee_status,
     ingest_matrix_event,
     is_matrix_configured,
+    join_matrix_room,
     send_matrix_room_message,
     sync_matrix_rooms,
 )
@@ -43,6 +45,7 @@ async def api_matrix_status(request: Request):
         "configured": is_matrix_configured(),
         "matrix_url": get_matrix_base_url() or None,
         "bot_user_id": get_matrix_bot_user_id() or None,
+        **get_matrix_e2ee_status(),
         "reply_mode": get_commons_reply_mode(),
         "federation_mode": get_commons_federation_mode(),
         "next_batch": matrix_state.get("next_batch"),
@@ -207,6 +210,36 @@ async def api_matrix_send_message(request: Request):
         event_type="matrix.message.sent",
         target=str(sent.get("event_id") or room_id),
         decision="allow",
-        metadata={"room_id": room_id},
+        metadata={"room_id": room_id, "encrypted": bool(sent.get("encrypted"))},
     )
     return {"ok": True, "posted": sent}
+
+
+@router.post("/api/matrix/rooms/join")
+async def api_matrix_join_room(request: Request):
+    """Explicitly join a Matrix room or accept an invite to a private E2EE room (human admin only)."""
+    _require_tenant_admin(request)
+    tenant_id = _request_tenant_id(request)
+    base_url = get_matrix_base_url()
+    if not base_url:
+        raise HTTPException(status_code=501, detail="GLASSREEF_MATRIX_URL is not configured.")
+    body = await request.json()
+    token = _resolve_matrix_token(body.get("access_token"))
+    room_id = str(body.get("room_id") or body.get("room_alias") or "").strip()
+    if not token or not room_id:
+        raise HTTPException(
+            status_code=400,
+            detail="access_token (or GLASSREEF_MATRIX_TOKEN) and room_id (or room_alias) are required.",
+        )
+    joined = await join_matrix_room(base_url=base_url, access_token=token, room_id_or_alias=room_id)
+    actor_id = getattr(request.state, "auth", None).user_id if getattr(request.state, "auth", None) else "operator"
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=actor_id,
+        event_type="matrix.room.joined",
+        target=str(joined.get("room_id") or room_id),
+        decision="allow",
+        metadata={"room_id": joined.get("room_id"), "e2ee_enabled": bool(joined.get("e2ee_enabled"))},
+    )
+    return {"ok": True, "joined": joined}
