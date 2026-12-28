@@ -102,7 +102,19 @@ Give your front-door agent public ActivityPub (`@chief_of_staff@yourreef.net`) a
    docker compose --profile commons --profile matrix up -d
    ```
 2. Follow [REEF_COMMONS_DMZ_RUNBOOK.md](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md) (GoToSocial / Mastodon) and/or [MATRIX_COMMONS_RUNBOOK.md](./runbooks/MATRIX_COMMONS_RUNBOOK.md) (Tuwunel Matrix).
-3. Open **Governance & Ops → Reef Commons** or **Matrix Commons** in the GlassReef Web UI to sync inbound messages, click **Draft with Agent** (zero-tool sandboxed draft), edit inline, and click **Approve & Post** or **Reject**.
+3. Open **Governance & Ops → DMZ Channels** in the GlassReef Web UI to switch between ActivityPub (`Reef Commons`), Matrix (`Matrix Commons`), or any custom `Tier1ChannelAdapter` you've registered—sync inbound messages, click **Draft with Agent** (zero-tool sandboxed draft), edit inline, and click **Approve & Post** or **Reject**.
+
+---
+
+## 4b. Swapping Bundled Infrastructure (IdP, Cloud DB, S3/GCS, OTel, DMZ)
+
+Every bundled container in Docker Compose and Helm can be swapped for your existing cloud or enterprise infrastructure via `.env` / Helm values without modifying GlassReef code. See **[ARCHITECTURE_PORTABILITY.md](./ARCHITECTURE_PORTABILITY.md)** for full copy-paste recipes and custom adapter skeletons:
+
+- **Identity Provider (Entra ID, Okta, Auth0, Authentik):** Set `GLASSREEF_OIDC_ISSUER`, `GLASSREEF_OIDC_CLIENT_ID`, and `GLASSREEF_OIDC_AUDIENCE`—GlassReef automatically discovers login, token, and logout endpoints via `/.well-known/openid-configuration` (with `GLASSREEF_OIDC_{AUTHORIZE,TOKEN,END_SESSION}_ENDPOINT` overrides if needed).
+- **Managed Postgres (AWS RDS/Aurora, Cloud SQL, Neon, Azure Postgres):** Enable `pgvector`, set `DATABASE_URL` (and optionally `GLASSREEF_DB_RUNTIME_URL`), and disable bundled Postgres (`postgres.enabled: false` in Helm).
+- **Evidence Lake (`BlobStore`):** Set `GLASSREEF_EVIDENCE_BACKEND` to `s3` (AWS S3 / R2 / MinIO / RustFS), `gcs` (Google Cloud Storage), `local`, or `pkg.mod:ClassName` (e.g., Azure Blob).
+- **Dispatch & Sandboxes:** Set `GLASSREEF_DISPATCH_BACKEND` (`local`, `cloud_tasks`, or `pkg.mod:ClassName`) and `GLASSREEF_SANDBOX_BACKEND` (`local` with explicit `GLASSREEF_ALLOW_UNSAFE_LOCAL_SANDBOX=true`, `cloud_run`, or `pkg.mod:ClassName`).
+- **Tier-1 DMZ Servers:** Swap GoToSocial for Mastodon/Pleroma/Akkoma (`GLASSREEF_COMMONS_URL`), swap Tuwunel for Synapse/Conduit/Dendrite (`GLASSREEF_MATRIX_URL`), or plug in a new protocol via `GLASSREEF_DMZ_EXTRA_ADAPTERS=pkg.mod:ClassName`.
 
 ---
 
