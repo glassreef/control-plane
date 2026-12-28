@@ -28,7 +28,7 @@
 7. **DB RLS & Isolation Parity (`GLASSREEF_DB_RUNTIME_URL`):** Split owner migration URL (`DATABASE_URL`) from optional dedicated `NOBYPASSRLS` runtime URL (`GLASSREEF_DB_RUNTIME_URL`) in `db.py` and `langgraph_checkpointer.py`, added the narrow `SECURITY DEFINER` function `list_active_tenant_ids()` for the routine ticker, wired `GLASSREEF_DB_RUNTIME_URL` / `postgres.externalRuntimeUrl` into Compose & Helm, documented Tenancy Mental Model & Isolation Topologies A/B/C in `docs/ARCHITECTURE.md` + 2-role Postgres setup in `docs/SELF_HOSTING.md`, and added `tests/test_db_runtime_rls.py`.
 
 ## 4. Next Up (Phase 4 Backlog)
-1. **AgentGateway Per-Agent JWT Policies:** Enforce `actor_type="agent"` & `agent_profile` CEL authorization rules in `agentgateway.local.yaml` / Helm ConfigMap.
+1. ~~**AgentGateway Per-Agent JWT Policies:**~~ *(Done)* Enforced `actor_type="agent"` & `agent_profile` CEL `authorization` + `mcpAuthorization` rules in `agentgateway.local.yaml`, Helm `templates/agentgateway.yaml`, and `deploy/agentgateway/config.yaml` with parity + CEL matrix tests in `tests/test_agentgateway_policies.py`.
 2. **Matrix Commons E2EE (Phase 4):** Add `matrix-nio` + `vodozemac` encrypted store support for private invite-only Matrix rooms.
 3. **External Runtime Connector Pattern:** Document/prototype the outbound-polling / optional Keycloak-IdP-only pattern for third-party runtimes joining Reef Commons or Matrix Commons.
 4. **Reef Commons Phase 4:** Staged server-operator config/moderation proposals + UI for inert internal flags.

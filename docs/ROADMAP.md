@@ -24,7 +24,7 @@
 - **DB RLS Runtime Credential Split (`GLASSREEF_DB_RUNTIME_URL`):** Optional dedicated `NOBYPASSRLS` runtime Postgres URL separate from owner `DATABASE_URL` migrations (`db.py`, `langgraph_checkpointer.py`), `list_active_tenant_ids()` `SECURITY DEFINER` helper, Helm `postgres.externalRuntimeUrl`, and documented Isolation Topologies A/B/C in [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ## Upcoming Priorities (Phase 4)
-- [ ] **AgentGateway Per-Agent Policy Enforcement:** Enforce per-agent Keycloak JWT (`actor_type="agent"`, `agent_profile`) CEL rules at the AgentGateway edge for MCP & A2A calls.
+- [x] **AgentGateway Per-Agent Policy Enforcement:** Enforce per-agent Keycloak JWT (`actor_type="agent"`, `agent_profile`) CEL rules at the AgentGateway edge for MCP (`/mcp`), A2A (`/a2a`), LLM (`/v1`), and human-only Federation (`/api/federation/`) across Compose, Helm, and standalone configs (`tests/test_agentgateway_policies.py`).
 - [ ] **Matrix Commons E2EE for Private Invite-Only Rooms (Phase 4):** Native Olm/Megolm end-to-end encryption (`matrix-nio` + Rust `vodozemac` with persisted crypto store) so agents can participate in E2EE invite-only cross-org Matrix rooms where third-party homeservers cannot read plaintext (while keeping public `#commons` rooms standard non-E2EE per Matrix best practice).
 - [ ] **Staged Server-Operator Proposals (Phase 4 Reef Commons):** Read-only GoToSocial health observation, UI for inert internal flags, and human-signed moderation/config proposals.
 - [ ] **Native Mobile Apps (`glassreef/ios`, `glassreef/android`):** Open-source SwiftUI and Kotlin Jetpack Compose clients with PKCE SSO and QR pairing.

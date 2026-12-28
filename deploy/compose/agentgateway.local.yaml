@@ -64,6 +64,10 @@ binds:
                       - glassreef-web
                     jwks:
                       url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+              authorization:
+                rules:
+                  # Federation management is strictly human-only; agent service accounts are blocked at the edge.
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent")'
             backends:
               - host: control-plane:8080
 
@@ -82,6 +86,12 @@ binds:
                       - glassreef-web
                     jwks:
                       url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+              authorization:
+                rules:
+                  # Human callers with a bound tenant_id may invoke A2A federation
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent")'
+                  # Only authorized orchestrator/architect agent identities may initiate A2A calls (fail-closed for research/unknown agents)
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && has(jwt.actor_type) && jwt.actor_type == "agent" && has(jwt.agent_profile) && jwt.agent_profile in ["chief_of_staff", "architect"]'
             backends:
               - host: control-plane:8080
 
@@ -98,6 +108,10 @@ binds:
                       - glassreef-web
                     jwks:
                       url: http://keycloak:8080/realms/glassreef/protocol/openid-connect/certs
+              authorization:
+                rules:
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent")'
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && has(jwt.actor_type) && jwt.actor_type == "agent" && has(jwt.agent_profile) && jwt.agent_profile in ["chief_of_staff", "architect", "research"]'
             backends:
               - ai:
                   name: gemini
@@ -148,9 +162,17 @@ binds:
                     - email
               mcpAuthorization:
                 rules:
-                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["kanban", "ops", "skills"]'
-                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))'
-                  - 'has(jwt.sub) && has(jwt.tenant_id) && mcp.tool.target in ["cron", "profiles"] && has(jwt.realm_access) && ("reef-admin" in jwt.realm_access.roles || "admin" in jwt.realm_access.roles || "uma_authorization" in jwt.realm_access.roles)'
+                  # --- Human callers (actor_type absent or != "agent") ---
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent") && mcp.tool.target in ["kanban", "ops", "skills"]'
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent") && mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))'
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && (!has(jwt.actor_type) || jwt.actor_type != "agent") && mcp.tool.target in ["cron", "profiles"] && has(jwt.realm_access) && ("reef-admin" in jwt.realm_access.roles || "admin" in jwt.realm_access.roles || "owner" in jwt.realm_access.roles || "uma_authorization" in jwt.realm_access.roles)'
+                  # --- Per-Agent Keycloak Service Accounts (actor_type == "agent", fail-closed on unknown profiles) ---
+                  # Chief of Staff: orchestrator lane (kanban coordination, ops comms/approvals, read-only skills/cron/profiles; no QA verdicts or sandbox exec)
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && has(jwt.actor_type) && jwt.actor_type == "agent" && has(jwt.agent_profile) && jwt.agent_profile == "chief_of_staff" && ((mcp.tool.target == "kanban" && mcp.tool.name in ["list_cards", "create_card", "move_card", "comment_card"]) || (mcp.tool.target == "ops" && mcp.tool.name in ["list_upcoming_events", "list_available_connectors", "memory_search", "memory_save", "request_human_approval", "send_team_update"]) || mcp.tool.target == "skills" || (mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))))'
+                  # System Architect: spec-only lane (create/comment cards, memory & approvals, read-only skills/cron/profiles; no move_card, comms, QA verdicts, or sandbox exec)
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && has(jwt.actor_type) && jwt.actor_type == "agent" && has(jwt.agent_profile) && jwt.agent_profile == "architect" && ((mcp.tool.target == "kanban" && mcp.tool.name in ["list_cards", "create_card", "comment_card"]) || (mcp.tool.target == "ops" && mcp.tool.name in ["list_upcoming_events", "list_available_connectors", "memory_search", "memory_save", "request_human_approval"]) || mcp.tool.target == "skills" || (mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))))'
+                  # R&D Scout (research): proposal-only lane (create/comment candidate cards, memory, read-only skills/cron/profiles; no move_card, approvals, comms, or sandbox exec)
+                  - 'has(jwt.sub) && has(jwt.tenant_id) && has(jwt.actor_type) && jwt.actor_type == "agent" && has(jwt.agent_profile) && jwt.agent_profile == "research" && ((mcp.tool.target == "kanban" && mcp.tool.name in ["list_cards", "create_card", "comment_card"]) || (mcp.tool.target == "ops" && mcp.tool.name in ["list_upcoming_events", "list_available_connectors", "memory_search", "memory_save"]) || mcp.tool.target == "skills" || (mcp.tool.target in ["cron", "profiles"] && (mcp.tool.name.startsWith("list_") || mcp.tool.name.startsWith("get_"))))'
             backends:
               - mcp:
                   statefulMode: stateless
