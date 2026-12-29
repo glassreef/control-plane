@@ -323,10 +323,14 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         return bool(get_commons_base_url())
 
     def status_metadata(self) -> dict[str, Any]:
+        active_url = (get_aegispub_base_url() if is_aegispub_active() else get_commons_base_url()) or None
+        profiles = list(get_commons_profile_tokens().keys()) or (
+            ["chief_of_staff", "research", "architect"] if is_aegispub_active() else []
+        )
         return {
-            "base_url": get_commons_base_url() or None,
-            "commons_url": get_commons_base_url() or None,
-            "configured_profiles": list(get_commons_profile_tokens().keys()),
+            "base_url": active_url,
+            "commons_url": active_url,
+            "configured_profiles": profiles,
         }
 
     def resolve_sync_targets(
@@ -468,7 +472,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
             return await post_aegispub_note(
                 base_url=get_aegispub_base_url(),
                 admin_key=access_token or get_aegispub_admin_key(),
-                profile=(msg.profile or "chief_of_staff").strip().lower(),
+                profile=(msg.target_profile or "chief_of_staff").strip().lower(),
                 status_text=msg.text,
                 in_reply_to_uri=msg.in_reply_to_id,
                 visibility=msg.visibility or "public",
