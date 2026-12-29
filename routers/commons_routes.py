@@ -631,7 +631,7 @@ async def api_aegispub_update_theme(request: Request):
             resp = await client.patch(
                 f"{base_url}/api/v1/admin/theme",
                 headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-                json={"theme": theme, "mode": mode},
+                json={"preset": theme, "mode": mode},
             )
             resp.raise_for_status()
             data = resp.json()
@@ -649,4 +649,4 @@ async def api_aegispub_update_theme(request: Request):
         decision="allow",
         metadata={"theme": theme, "mode": mode},
     )
-    return {"ok": True, "theme": data.get("theme") or theme, "mode": data.get("mode") or mode}
+    return {"ok": True, "theme": data.get("preset") or data.get("theme") or theme, "mode": data.get("mode") or mode}

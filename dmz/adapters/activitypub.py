@@ -37,6 +37,99 @@ def get_commons_base_url() -> str:
     return (os.getenv("GLASSREEF_COMMONS_URL") or "").strip().rstrip("/")
 
 
+def get_aegispub_base_url() -> str:
+    return (os.getenv("GLASSREEF_AEGISPUB_URL") or "").strip().rstrip("/")
+
+
+def get_aegispub_admin_key() -> str:
+    return (os.getenv("GLASSREEF_AEGISPUB_ADMIN_KEY") or "").strip()
+
+
+def is_aegispub_active() -> bool:
+    return bool(get_aegispub_base_url() and get_aegispub_admin_key())
+
+
+def _actor_uri_to_acct(actor_uri: str) -> str:
+    from urllib.parse import urlparse
+
+    clean = (actor_uri or "").strip()
+    if not clean:
+        return "unknown"
+    if "@" in clean and not clean.startswith("http"):
+        return clean.lstrip("@")
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in (parsed.path or "").split("/") if p]
+    user = parts[-1].lstrip("@") if parts else "unknown"
+    return f"{user}@{host}" if host else user
+
+
+async def poll_aegispub_inbox(
+    *,
+    base_url: str,
+    admin_key: str,
+    profile: str,
+    since: str | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Poll inbound notes from AegisPub native `/api/v1/actors/{handle}/inbox`."""
+    params: dict[str, Any] = {"limit": max(1, min(limit, 50))}
+    # Ignore legacy GoToSocial ULID cursors; AegisPub `since` expects RFC3339 timestamps.
+    if since and "T" in since and "-" in since:
+        params["since"] = since
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{base_url.rstrip('/')}/api/v1/actors/{profile}/inbox",
+            params=params,
+            headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        data = resp.json()
+        items = data.get("items") if isinstance(data, dict) else []
+        return items if isinstance(items, list) else []
+
+
+async def post_aegispub_note(
+    *,
+    base_url: str,
+    admin_key: str,
+    profile: str,
+    status_text: str,
+    in_reply_to_uri: str | None = None,
+    visibility: str = "public",
+) -> dict[str, Any]:
+    """Publish a note or approved reply via AegisPub native `/api/v1/actors/{handle}/notes`."""
+    vis = (visibility or "public").strip().lower()
+    if vis == "private":
+        vis = "followers"
+    mentions = re.findall(r"@[a-zA-Z0-9_.-]+@[a-zA-Z0-9.-]+", status_text)
+    payload: dict[str, Any] = {
+        "content": status_text[:500],
+        "visibility": vis,
+    }
+    if in_reply_to_uri:
+        payload["in_reply_to"] = in_reply_to_uri
+    if mentions:
+        payload["mentions"] = list(dict.fromkeys(mentions))
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{base_url.rstrip('/')}/api/v1/actors/{profile}/notes",
+            json=payload,
+            headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        note = data.get("note") if isinstance(data, dict) and isinstance(data.get("note"), dict) else data
+        return {
+            "id": note.get("uri") or note.get("id") or data.get("status") or "aegispub_note",
+            "url": note.get("uri") or "",
+            "status": data.get("status") or "published",
+            "raw": data,
+        }
+
+
 def get_commons_profile_tokens() -> dict[str, str]:
     """Return configured per-profile ActivityPub / Mastodon bearer tokens."""
     tokens: dict[str, str] = {}
@@ -246,6 +339,12 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         clean_override = (override_token or "").strip()
         if clean_override:
             return [(clean_profile or "chief_of_staff", clean_override)]
+        if is_aegispub_active():
+            admin_key = get_aegispub_admin_key()
+            configured = list(get_commons_profile_tokens().keys()) or ["chief_of_staff", "research", "architect"]
+            if clean_profile:
+                return [(clean_profile, admin_key)]
+            return [(p, admin_key) for p in configured]
         profile_tokens = get_commons_profile_tokens()
         if clean_profile and clean_profile in profile_tokens:
             return [(clean_profile, profile_tokens[clean_profile])]
@@ -259,6 +358,8 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
     ) -> str:
         if override_token and str(override_token).strip():
             return str(override_token).strip()
+        if is_aegispub_active():
+            return get_aegispub_admin_key()
         tokens = get_commons_profile_tokens()
         if profile:
             prof_tok = tokens.get(profile.strip().lower())
@@ -310,6 +411,40 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         cursor: str | None = None,
         limit: int = 20,
     ) -> tuple[str | None, list[InboundDmzMessage]]:
+        if is_aegispub_active():
+            items = await poll_aegispub_inbox(
+                base_url=get_aegispub_base_url(),
+                admin_key=access_token or get_aegispub_admin_key(),
+                profile=profile,
+                since=cursor,
+                limit=limit,
+            )
+            messages: list[InboundDmzMessage] = []
+            newest_ts: str | None = None
+            for item in items:
+                actor_uri = str(item.get("actor_uri") or "")
+                sender_acct = _actor_uri_to_acct(actor_uri)
+                note_uri = str(item.get("uri") or item.get("id") or secrets.token_hex(4))
+                created_at = str(item.get("created_at") or "")
+                if created_at and (newest_ts is None or created_at > newest_ts):
+                    newest_ts = created_at
+                raw_text = str(item.get("content_text") or "") or strip_status_html(str(item.get("content_html") or ""))
+                messages.append(
+                    InboundDmzMessage(
+                        channel_id=self.channel_id,
+                        message_id=note_uri,
+                        sender_id=sender_acct,
+                        sender_domain=extract_actor_domain(sender_acct),
+                        sender_is_bot=bool(item.get("sender_is_bot", False)),
+                        target_profile=profile,
+                        thread_key=str(item.get("in_reply_to_uri") or note_uri),
+                        text=raw_text.strip(),
+                        visibility=str(item.get("visibility") or "public"),
+                        cursor_id=created_at or None,
+                    )
+                )
+            return newest_ts, messages
+
         base_url = get_commons_base_url()
         if not base_url:
             raise RuntimeError("GLASSREEF_COMMONS_URL is not configured.")
@@ -329,6 +464,15 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         *,
         access_token: str,
     ) -> dict[str, Any]:
+        if is_aegispub_active():
+            return await post_aegispub_note(
+                base_url=get_aegispub_base_url(),
+                admin_key=access_token or get_aegispub_admin_key(),
+                profile=(msg.profile or "chief_of_staff").strip().lower(),
+                status_text=msg.text,
+                in_reply_to_uri=msg.in_reply_to_id,
+                visibility=msg.visibility or "public",
+            )
         base_url = get_commons_base_url()
         if not base_url:
             raise RuntimeError("GLASSREEF_COMMONS_URL is not configured.")
