@@ -300,7 +300,7 @@ services:
       AEGIS_DATABASE_URL: "postgres://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/aegispub?sslmode=disable"
       AEGIS_MASTER_KEY: "${AEGIS_MASTER_KEY}"
       AEGIS_ADMIN_API_KEY: "${AEGIS_ADMIN_API_KEY}"
-      AEGIS_OIDC_ISSUERS: '[{"name":"glassreef","issuer_url":"https://auth.glassreef.app/realms/glassreef","audience":"","admin_role":"aegis-admin"},{"name":"aegispub","issuer_url":"https://auth.glassreef.app/realms/aegispub","audience":"aegispub","admin_role":"aegis-admin"}]'
+      AEGIS_OIDC_ISSUERS: '[{"name":"glassreef","issuer_url":"https://auth.glassreef.app/realms/glassreef","audience":"","admin_role":"admin"},{"name":"aegispub","issuer_url":"https://auth.glassreef.app/realms/aegispub","audience":"aegispub","admin_role":"aegis-admin"}]'
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
       OTEL_SERVICE_NAME: "aegispub-glassreef"
     ports:
