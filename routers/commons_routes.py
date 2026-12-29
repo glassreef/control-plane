@@ -249,9 +249,10 @@ async def api_commons_post_status(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/api/commons/health")
 async def api_commons_health(request: Request):
-    """Read-only observation of the owned GoToSocial instance health (`/api/v1/instance`)."""
+    """Read-only observation of the owned ActivityPub instance health (AegisPub `/nodeinfo/2.0` or GoToSocial `/api/v1/instance`)."""
     _request_tenant_id(request)
-    base_url = get_commons_base_url()
+    aegis_url, aegis_key, _ = _aegispub_config()
+    base_url = (aegis_url if (aegis_url and aegis_key) else get_commons_base_url())
     if not base_url:
         return {
             "ok": False,
