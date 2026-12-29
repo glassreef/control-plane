@@ -427,7 +427,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
             newest_ts: str | None = None
             for item in items:
                 actor_uri = str(item.get("actor_uri") or "")
-                sender_acct = _actor_uri_to_acct(actor_uri)
+                sender_acct = str(item.get("actor_handle") or "").strip().lstrip("@") or _actor_uri_to_acct(actor_uri)
                 note_uri = str(item.get("uri") or item.get("id") or secrets.token_hex(4))
                 created_at = str(item.get("created_at") or "")
                 if created_at and (newest_ts is None or created_at > newest_ts):
