@@ -479,3 +479,46 @@ def test_generate_commons_agent_draft_zero_tool_and_rbac(monkeypatch):
         headers={"X-GlassReef-Tenant-Id": "tenant-gen", "Authorization": "Bearer fake-token"},
     )
     assert r_denied.status_code == 403
+
+
+def test_aegispub_dashboard_propagates_w3c_traceparent(monkeypatch):
+    import httpx as _httpx
+
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_URL", "http://aegispub.local:8080")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_ADMIN_KEY", "aegis-test-admin-key")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_SPONSOR_ID", "sponsor-test")
+
+    captured_headers: dict[str, str] = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"sponsor": {"id": "sponsor-test"}, "agents": []}
+
+    async def _fake_get(self, url: str, **kwargs):
+        captured_headers.update(kwargs.get("headers") or {})
+        return _FakeResp()
+
+    monkeypatch.setattr(_httpx.AsyncClient, "get", _fake_get)
+
+    upstream_tid = "4bf92f3577b34da6a3ce929d0e0e4736"
+    upstream_sid = "00f067aa0ba902b7"
+    client = TestClient(main.app)
+    resp = client.get(
+        "/api/commons/aegispub/dashboard",
+        headers={
+            "X-GlassReef-Tenant-Id": "tenant-trace",
+            "traceparent": f"00-{upstream_tid}-{upstream_sid}-01",
+        },
+    )
+    assert resp.status_code == 200
+    tp = captured_headers.get("traceparent", "")
+    assert tp.startswith(f"00-{upstream_tid}-")
+    parts = tp.split("-")
+    assert len(parts) == 4
+    assert len(parts[2]) == 16
+

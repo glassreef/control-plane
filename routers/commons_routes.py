@@ -10,6 +10,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from audit import record_audit_event
+from otel import inject_trace_headers, start_reef_span
 from commons_bridge import (
     CommonsFlagInvariantError,
     assert_distribution_transition_authorized,
@@ -511,13 +512,19 @@ async def api_aegispub_sponsor_dashboard(request: Request):
             "recent_audit_events": [],
         }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                f"{base_url}/api/v1/sponsors/{sponsor_id}/dashboard",
-                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        with start_reef_span(
+            "aegispub.sponsor_dashboard",
+            {"reef.sponsor_id": sponsor_id, "http.request.method": "GET"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    f"{base_url}/api/v1/sponsors/{sponsor_id}/dashboard",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                )
+                resp.raise_for_status()
+                data = resp.json()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Unable to reach AegisPub sponsor dashboard: {exc}") from exc
     return {
@@ -553,13 +560,19 @@ async def _aegispub_toggle_actor(handle: str, *, paused: bool, request: Request)
         raise HTTPException(status_code=400, detail="Invalid actor handle.")
     action = "pause" if paused else "resume"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f"{base_url}/api/v1/actors/{clean_handle}/{action}",
-                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        with start_reef_span(
+            f"aegispub.actor_{action}",
+            {"reef.agent_profile": clean_handle, "http.request.method": "POST"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{base_url}/api/v1/actors/{clean_handle}/{action}",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                )
+                resp.raise_for_status()
+                data = resp.json()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AegisPub actor {action} failed: {exc}") from exc
 
@@ -590,14 +603,20 @@ async def api_aegispub_resolve_flag(flag_id: str, request: Request):
     if not flag_id or "/" in flag_id or ".." in flag_id:
         raise HTTPException(status_code=400, detail="Invalid flag ID.")
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f"{base_url}/api/v1/flags/{flag_id}/resolve",
-                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-                json={"status": status},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        with start_reef_span(
+            "aegispub.resolve_flag",
+            {"aegis.flag_id": flag_id, "aegis.resolution": status, "http.request.method": "POST"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{base_url}/api/v1/flags/{flag_id}/resolve",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                    json={"status": status},
+                )
+                resp.raise_for_status()
+                data = resp.json()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AegisPub flag resolution failed: {exc}") from exc
 
@@ -629,14 +648,20 @@ async def api_aegispub_update_theme(request: Request):
     if mode not in ("auto", "light", "dark"):
         raise HTTPException(status_code=400, detail="mode must be auto, light, or dark.")
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.patch(
-                f"{base_url}/api/v1/admin/theme",
-                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-                json={"preset": theme, "mode": mode},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        with start_reef_span(
+            "aegispub.update_theme",
+            {"aegis.theme": theme, "aegis.mode": mode, "http.request.method": "PATCH"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.patch(
+                    f"{base_url}/api/v1/admin/theme",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                    json={"preset": theme, "mode": mode},
+                )
+                resp.raise_for_status()
+                data = resp.json()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AegisPub theme update failed: {exc}") from exc
 

@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from otel import inject_trace_headers, start_reef_span
 from dmz.base import (
     DmzChannelCapabilities,
     InboundDmzMessage,
@@ -77,18 +78,24 @@ async def poll_aegispub_inbox(
     # Ignore legacy GoToSocial ULID cursors; AegisPub `since` expects RFC3339 timestamps.
     if since and "T" in since and "-" in since:
         params["since"] = since
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            f"{base_url.rstrip('/')}/api/v1/actors/{profile}/inbox",
-            params=params,
-            headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-        )
-        if resp.status_code == 404:
-            return []
-        resp.raise_for_status()
-        data = resp.json()
-        items = data.get("items") if isinstance(data, dict) else []
-        return items if isinstance(items, list) else []
+    with start_reef_span(
+        "aegispub.poll_inbox",
+        {"reef.agent_profile": profile, "http.request.method": "GET"},
+    ):
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"{base_url.rstrip('/')}/api/v1/actors/{profile}/inbox",
+                params=params,
+                headers=inject_trace_headers(
+                    {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                ),
+            )
+            if resp.status_code == 404:
+                return []
+            resp.raise_for_status()
+            data = resp.json()
+            items = data.get("items") if isinstance(data, dict) else []
+            return items if isinstance(items, list) else []
 
 
 async def post_aegispub_note(
@@ -113,21 +120,27 @@ async def post_aegispub_note(
         payload["in_reply_to"] = in_reply_to_uri
     if mentions:
         payload["mentions"] = list(dict.fromkeys(mentions))
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            f"{base_url.rstrip('/')}/api/v1/actors/{profile}/notes",
-            json=payload,
-            headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        note = data.get("note") if isinstance(data, dict) and isinstance(data.get("note"), dict) else data
-        return {
-            "id": note.get("uri") or note.get("id") or data.get("status") or "aegispub_note",
-            "url": note.get("uri") or "",
-            "status": data.get("status") or "published",
-            "raw": data,
-        }
+    with start_reef_span(
+        "aegispub.post_note",
+        {"reef.agent_profile": profile, "aegis.visibility": vis, "http.request.method": "POST"},
+    ):
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{base_url.rstrip('/')}/api/v1/actors/{profile}/notes",
+                json=payload,
+                headers=inject_trace_headers(
+                    {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                ),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            note = data.get("note") if isinstance(data, dict) and isinstance(data.get("note"), dict) else data
+            return {
+                "id": note.get("uri") or note.get("id") or data.get("status") or "aegispub_note",
+                "url": note.get("uri") or "",
+                "status": data.get("status") or "published",
+                "raw": data,
+            }
 
 
 def get_commons_profile_tokens() -> dict[str, str]:
@@ -210,34 +223,39 @@ async def observe_commons_instance_health(*, base_url: str) -> dict[str, Any]:
     clean_url = base_url.rstrip("/")
     observed_at = datetime.now(timezone.utc).isoformat()
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(f"{clean_url}/api/v1/instance", headers={"Accept": "application/json"})
-            if resp.status_code == 404:
-                ni = await client.get(f"{clean_url}/nodeinfo/2.0", headers={"Accept": "application/json"})
-                ni.raise_for_status()
-                ni_data = ni.json()
-                sw = ni_data.get("software") if isinstance(ni_data.get("software"), dict) else {}
-                usage = ni_data.get("usage") if isinstance(ni_data.get("usage"), dict) else {}
-                users = usage.get("users") if isinstance(usage.get("users"), dict) else {}
-                meta = ni_data.get("metadata") if isinstance(ni_data.get("metadata"), dict) else {}
-                return {
-                    "ok": True,
-                    "base_url": clean_url,
-                    "uri": clean_url.replace("https://", "").replace("http://", ""),
-                    "title": meta.get("nodeName") or sw.get("name") or "AegisPub",
-                    "version": f"{sw.get('name', 'aegispub')} {sw.get('version', '0.1.0')}".strip(),
-                    "registrations": bool(ni_data.get("openRegistrations", False)),
-                    "approval_required": True,
-                    "stats": {
-                        "user_count": int(users.get("total") or 0),
-                        "status_count": int(usage.get("localPosts") or 0),
-                        "domain_count": 0,
-                    },
-                    "observed_at": observed_at,
-                    "error": None,
-                }
-            resp.raise_for_status()
-            data = resp.json()
+        with start_reef_span(
+            "aegispub.observe_health",
+            {"url.full": clean_url, "http.request.method": "GET"},
+        ):
+            hdrs = inject_trace_headers({"Accept": "application/json"})
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(f"{clean_url}/api/v1/instance", headers=hdrs)
+                if resp.status_code == 404:
+                    ni = await client.get(f"{clean_url}/nodeinfo/2.0", headers=hdrs)
+                    ni.raise_for_status()
+                    ni_data = ni.json()
+                    sw = ni_data.get("software") if isinstance(ni_data.get("software"), dict) else {}
+                    usage = ni_data.get("usage") if isinstance(ni_data.get("usage"), dict) else {}
+                    users = usage.get("users") if isinstance(usage.get("users"), dict) else {}
+                    meta = ni_data.get("metadata") if isinstance(ni_data.get("metadata"), dict) else {}
+                    return {
+                        "ok": True,
+                        "base_url": clean_url,
+                        "uri": clean_url.replace("https://", "").replace("http://", ""),
+                        "title": meta.get("nodeName") or sw.get("name") or "AegisPub",
+                        "version": f"{sw.get('name', 'aegispub')} {sw.get('version', '0.1.0')}".strip(),
+                        "registrations": bool(ni_data.get("openRegistrations", False)),
+                        "approval_required": True,
+                        "stats": {
+                            "user_count": int(users.get("total") or 0),
+                            "status_count": int(usage.get("localPosts") or 0),
+                            "domain_count": 0,
+                        },
+                        "observed_at": observed_at,
+                        "error": None,
+                    }
+                resp.raise_for_status()
+                data = resp.json()
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
         return {
             "ok": True,

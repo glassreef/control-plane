@@ -20,6 +20,7 @@ try:
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
     _HAS_OTEL = True
 except Exception:  # pragma: no cover
     otel_trace = None  # type: ignore[assignment]
@@ -27,6 +28,7 @@ except Exception:  # pragma: no cover
     Resource = None  # type: ignore[assignment]
     TracerProvider = None  # type: ignore[assignment]
     BatchSpanProcessor = None  # type: ignore[assignment]
+    TraceContextTextMapPropagator = None  # type: ignore[assignment]
     _HAS_OTEL = False
 
 try:
@@ -38,6 +40,9 @@ except Exception:  # pragma: no cover
 
 _FALLBACK_TRACE_CTX: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "reef_fallback_trace_ctx", default=None
+)
+_INCOMING_TRACEPARENT_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "reef_incoming_traceparent_ctx", default=None
 )
 _OTEL_INITIALIZED = False
 
@@ -97,7 +102,9 @@ def bind_incoming_traceparent(header_val: str | None) -> tuple[str, str]:
     parsed = parse_traceparent(header_val)
     if parsed:
         _FALLBACK_TRACE_CTX.set(parsed)
+        _INCOMING_TRACEPARENT_CTX.set(f"00-{parsed[0]}-{parsed[1]}-01")
         return parsed
+    _INCOMING_TRACEPARENT_CTX.set(None)
     fresh = (secrets.token_hex(16), secrets.token_hex(8))
     _FALLBACK_TRACE_CTX.set(fresh)
     return fresh
@@ -123,12 +130,26 @@ def format_traceparent(trace_id: str | None = None, span_id: str | None = None) 
     return f"00-{tid}-{sid}-01"
 
 
+def inject_trace_headers(headers: dict[str, str] | None = None) -> dict[str, str]:
+    """Copy headers and attach W3C `traceparent` from the active OTel span or request context."""
+    out: dict[str, str] = dict(headers or {})
+    out.setdefault("traceparent", format_traceparent())
+    return out
+
+
 @contextlib.contextmanager
 def start_reef_span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
     """Open an OTel span with sanitized `reef.*` / `gen_ai.*` attributes (no-op safe)."""
     if _HAS_OTEL and otel_trace is not None:
         tracer = otel_trace.get_tracer("reef.control_plane")
-        with tracer.start_as_current_span(name) as span:
+        parent_ctx = None
+        cur_span = otel_trace.get_current_span()
+        cur_sc = cur_span.get_span_context() if cur_span else None
+        if not (cur_sc and cur_sc.is_valid):
+            incoming_tp = _INCOMING_TRACEPARENT_CTX.get()
+            if incoming_tp and TraceContextTextMapPropagator is not None:
+                parent_ctx = TraceContextTextMapPropagator().extract({"traceparent": incoming_tp})
+        with tracer.start_as_current_span(name, context=parent_ctx) as span:
             for k, v in (attributes or {}).items():
                 if v is not None:
                     span.set_attribute(k, v if isinstance(v, (bool, int, float, str)) else str(v))
