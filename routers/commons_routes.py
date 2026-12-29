@@ -497,7 +497,7 @@ async def api_aegispub_sponsor_dashboard(request: Request):
     """Proxy the AegisPub Sponsor Governance Dashboard into GlassReef Governance Center."""
     _require_tenant_admin(request)
     base_url, admin_key, sponsor_id = _aegispub_config()
-    public_url = get_commons_base_url() or base_url
+    public_url = (os.getenv("GLASSREEF_AEGISPUB_PUBLIC_URL") or "").strip().rstrip("/") or get_commons_base_url() or base_url
     if not base_url or not admin_key:
         return {
             "ok": True,
