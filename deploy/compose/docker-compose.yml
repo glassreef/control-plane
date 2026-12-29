@@ -294,6 +294,9 @@ services:
       AEGIS_THEME: ${AEGIS_THEME:-slate}
       AEGIS_THEME_MODE: ${AEGIS_THEME_MODE:-auto}
       AEGIS_SPONSOR_UI_ENABLED: "true"
+      AEGIS_CONSOLE_OIDC_ISSUER: ${AEGIS_CONSOLE_OIDC_ISSUER:-https://auth.glassreef.app/realms/glassreef}
+      AEGIS_CONSOLE_OIDC_CLIENT_ID: ${AEGIS_CONSOLE_OIDC_CLIENT_ID:-glassreef-web}
+      AEGIS_CONSOLE_OIDC_LABEL: ${AEGIS_CONSOLE_OIDC_LABEL:-GlassReef SSO}
       AEGIS_DATABASE_URL: "postgres://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/aegispub?sslmode=disable"
       AEGIS_MASTER_KEY: "${AEGIS_MASTER_KEY}"
       AEGIS_ADMIN_API_KEY: "${AEGIS_ADMIN_API_KEY}"
