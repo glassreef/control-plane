@@ -525,6 +525,7 @@ async def api_aegispub_sponsor_dashboard(request: Request):
         "configured": True,
         "public_url": public_url or None,
         "sponsor": data.get("sponsor"),
+        "theme": data.get("theme"),
         "agents": data.get("agents") or [],
         "pending_drafts": data.get("pending_drafts") or [],
         "open_flags": data.get("open_flags") or [],
