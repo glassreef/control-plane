@@ -23,6 +23,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     command: ["start", "--import-realm"]
     environment:
       KC_DB: postgres
@@ -74,6 +76,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
       vault-key-init:
         condition: service_completed_successfully
     environment:
@@ -246,6 +250,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     environment:
       GTS_HOST: ${GLASSREEF_COMMONS_HOST:-localhost:8088}
       GTS_PROTOCOL: ${GLASSREEF_COMMONS_SCHEME:-http}
@@ -283,6 +289,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     environment:
       AEGIS_LISTEN_ADDR: ":8080"
       AEGIS_SCHEME: ${GLASSREEF_COMMONS_SCHEME:-https}
@@ -301,8 +309,8 @@ services:
       AEGIS_MASTER_KEY: "${AEGIS_MASTER_KEY}"
       AEGIS_ADMIN_API_KEY: "${AEGIS_ADMIN_API_KEY}"
       AEGIS_OIDC_ISSUERS: '[{"name":"glassreef","issuer_url":"https://auth.glassreef.app/realms/glassreef","audience":"","admin_role":"admin"},{"name":"aegispub","issuer_url":"https://auth.glassreef.app/realms/aegispub","audience":"aegispub","admin_role":"aegis-admin"}]'
-      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
-      OTEL_SERVICE_NAME: "aegispub-glassreef"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+      OTEL_SERVICE_NAME: ${AEGIS_OTEL_SERVICE_NAME:-aegispub-glassreef}
     ports:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8088:8080"
 
