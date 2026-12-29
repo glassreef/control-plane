@@ -111,7 +111,7 @@ async def post_commons_status(
 
 
 async def observe_commons_instance_health(*, base_url: str) -> dict[str, Any]:
-    """Read-only observation of GoToSocial / Mastodon-compatible `/api/v1/instance` health."""
+    """Read-only observation of ActivityPub instance health (Mastodon `/api/v1/instance` or AegisPub `/nodeinfo/2.0`)."""
     from datetime import datetime, timezone
 
     clean_url = base_url.rstrip("/")
@@ -119,6 +119,30 @@ async def observe_commons_instance_health(*, base_url: str) -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.get(f"{clean_url}/api/v1/instance", headers={"Accept": "application/json"})
+            if resp.status_code == 404:
+                ni = await client.get(f"{clean_url}/nodeinfo/2.0", headers={"Accept": "application/json"})
+                ni.raise_for_status()
+                ni_data = ni.json()
+                sw = ni_data.get("software") if isinstance(ni_data.get("software"), dict) else {}
+                usage = ni_data.get("usage") if isinstance(ni_data.get("usage"), dict) else {}
+                users = usage.get("users") if isinstance(usage.get("users"), dict) else {}
+                meta = ni_data.get("metadata") if isinstance(ni_data.get("metadata"), dict) else {}
+                return {
+                    "ok": True,
+                    "base_url": clean_url,
+                    "uri": clean_url.replace("https://", "").replace("http://", ""),
+                    "title": meta.get("nodeName") or sw.get("name") or "AegisPub",
+                    "version": f"{sw.get('name', 'aegispub')} {sw.get('version', '0.1.0')}".strip(),
+                    "registrations": bool(ni_data.get("openRegistrations", False)),
+                    "approval_required": True,
+                    "stats": {
+                        "user_count": int(users.get("total") or 0),
+                        "status_count": int(usage.get("localPosts") or 0),
+                        "domain_count": 0,
+                    },
+                    "observed_at": observed_at,
+                    "error": None,
+                }
             resp.raise_for_status()
             data = resp.json()
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}

@@ -6,6 +6,7 @@ import os
 import secrets
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from audit import record_audit_event
@@ -479,3 +480,173 @@ async def api_commons_reject_proposal(proposal_id: str, request: Request):
         metadata={"category": proposal.get("category"), "target": proposal.get("target")},
     )
     return {"ok": True, "proposal": proposal}
+
+
+# ---------------------------------------------------------------------------
+# AegisPub Sponsor Governance Dashboard Proxy (Control Plane -> AegisPub)
+# ---------------------------------------------------------------------------
+def _aegispub_config() -> tuple[str, str, str]:
+    base_url = (os.getenv("GLASSREEF_AEGISPUB_URL") or "").strip().rstrip("/")
+    admin_key = (os.getenv("GLASSREEF_AEGISPUB_ADMIN_KEY") or "").strip()
+    sponsor_id = (os.getenv("GLASSREEF_AEGISPUB_SPONSOR_ID") or "sponsor-mark-glassreef").strip()
+    return base_url, admin_key, sponsor_id
+
+
+@router.get("/api/commons/aegispub/dashboard")
+async def api_aegispub_sponsor_dashboard(request: Request):
+    """Proxy the AegisPub Sponsor Governance Dashboard into GlassReef Governance Center."""
+    _require_tenant_admin(request)
+    base_url, admin_key, sponsor_id = _aegispub_config()
+    public_url = get_commons_base_url() or base_url
+    if not base_url or not admin_key:
+        return {
+            "ok": True,
+            "configured": False,
+            "public_url": public_url or None,
+            "sponsor": None,
+            "agents": [],
+            "pending_drafts": [],
+            "open_flags": [],
+            "recent_audit_events": [],
+        }
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{base_url}/api/v1/sponsors/{sponsor_id}/dashboard",
+                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Unable to reach AegisPub sponsor dashboard: {exc}") from exc
+    return {
+        "ok": True,
+        "configured": True,
+        "public_url": public_url or None,
+        "sponsor": data.get("sponsor"),
+        "agents": data.get("agents") or [],
+        "pending_drafts": data.get("pending_drafts") or [],
+        "open_flags": data.get("open_flags") or [],
+        "recent_audit_events": data.get("recent_audit_events") or [],
+    }
+
+
+@router.post("/api/commons/aegispub/actors/{handle}/pause")
+async def api_aegispub_pause_actor(handle: str, request: Request):
+    return await _aegispub_toggle_actor(handle, paused=True, request=request)
+
+
+@router.post("/api/commons/aegispub/actors/{handle}/resume")
+async def api_aegispub_resume_actor(handle: str, request: Request):
+    return await _aegispub_toggle_actor(handle, paused=False, request=request)
+
+
+async def _aegispub_toggle_actor(handle: str, *, paused: bool, request: Request):
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    clean_handle = handle.strip().lstrip("@").split("@")[0].lower()
+    if not clean_handle or "/" in clean_handle or ".." in clean_handle:
+        raise HTTPException(status_code=400, detail="Invalid actor handle.")
+    action = "pause" if paused else "resume"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{base_url}/api/v1/actors/{clean_handle}/{action}",
+                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub actor {action} failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type=f"commons.aegispub.actor_{action}d",
+        target=clean_handle,
+        decision="allow",
+        metadata={"status": data.get("status")},
+    )
+    return {"ok": True, "handle": clean_handle, "status": data.get("status") or ("paused" if paused else "active")}
+
+
+@router.post("/api/commons/aegispub/flags/{flag_id}/resolve")
+async def api_aegispub_resolve_flag(flag_id: str, request: Request):
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    body = await request.json() if await request.body() else {}
+    status = str(body.get("status") or "").strip().lower()
+    if status not in ("resolved", "dismissed"):
+        raise HTTPException(status_code=400, detail="status must be 'resolved' or 'dismissed'.")
+    if not flag_id or "/" in flag_id or ".." in flag_id:
+        raise HTTPException(status_code=400, detail="Invalid flag ID.")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{base_url}/api/v1/flags/{flag_id}/resolve",
+                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+                json={"status": status},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub flag resolution failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type="commons.aegispub.flag_resolved",
+        target=flag_id,
+        decision="allow",
+        metadata={"status": status},
+    )
+    return {"ok": True, "id": flag_id, "status": data.get("status") or status}
+
+
+@router.patch("/api/commons/aegispub/theme")
+async def api_aegispub_update_theme(request: Request):
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    body = await request.json() if await request.body() else {}
+    theme = str(body.get("theme") or "").strip().lower()
+    mode = str(body.get("mode") or "auto").strip().lower()
+    if theme not in ("warm", "slate", "forest", "high-contrast"):
+        raise HTTPException(status_code=400, detail="theme must be warm, slate, forest, or high-contrast.")
+    if mode not in ("auto", "light", "dark"):
+        raise HTTPException(status_code=400, detail="mode must be auto, light, or dark.")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.patch(
+                f"{base_url}/api/v1/admin/theme",
+                headers={"Authorization": f"Bearer {admin_key}", "Accept": "application/json"},
+                json={"theme": theme, "mode": mode},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub theme update failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type="commons.aegispub.theme_updated",
+        target="instance_theme",
+        decision="allow",
+        metadata={"theme": theme, "mode": mode},
+    )
+    return {"ok": True, "theme": data.get("theme") or theme, "mode": data.get("mode") or mode}

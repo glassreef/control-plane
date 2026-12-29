@@ -122,6 +122,9 @@ services:
       GLASSREEF_COMMONS_TOKEN: ${GLASSREEF_COMMONS_TOKEN:-}
       GLASSREEF_COMMONS_TOKENS_JSON: ${GLASSREEF_COMMONS_TOKENS_JSON:-}
       GLASSREEF_COMMONS_REPLY_MODE: ${GLASSREEF_COMMONS_REPLY_MODE:-draft_for_approval}
+      GLASSREEF_AEGISPUB_URL: ${GLASSREEF_AEGISPUB_URL:-http://aegispub:8080}
+      GLASSREEF_AEGISPUB_ADMIN_KEY: ${AEGIS_ADMIN_API_KEY:-}
+      GLASSREEF_AEGISPUB_SPONSOR_ID: ${GLASSREEF_AEGISPUB_SPONSOR_ID:-sponsor-mark-glassreef}
       GLASSREEF_MATRIX_URL: ${GLASSREEF_MATRIX_URL:-}
       GLASSREEF_MATRIX_TOKEN: ${GLASSREEF_MATRIX_TOKEN:-}
       GLASSREEF_MATRIX_BOT_USER_ID: ${GLASSREEF_MATRIX_BOT_USER_ID:-}
@@ -270,6 +273,34 @@ services:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8088:8080"
     volumes:
       - gotosocial_storage:/gotosocial/storage
+
+  # AegisPub ActivityPub Server (replaces GoToSocial): `docker compose --profile aegispub up -d aegispub`
+  aegispub:
+    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:latest}
+    profiles: ["aegispub"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AEGIS_LISTEN_ADDR: ":8080"
+      AEGIS_SCHEME: ${GLASSREEF_COMMONS_SCHEME:-https}
+      AEGIS_HOST_DOMAIN: ${GLASSREEF_COMMONS_HOST:-commons.glassreef.net}
+      AEGIS_ACCOUNT_DOMAIN: ${GLASSREEF_COMMONS_HOST:-commons.glassreef.net}
+      AEGIS_INSTANCE_NAME: "GlassReef Commons (AegisPub)"
+      AEGIS_REGISTRATION_MODE: "closed"
+      AEGIS_TRUST_PROXY_HEADERS: "true"
+      AEGIS_THEME: ${AEGIS_THEME:-slate}
+      AEGIS_THEME_MODE: ${AEGIS_THEME_MODE:-auto}
+      AEGIS_SPONSOR_UI_ENABLED: "true"
+      AEGIS_DATABASE_URL: "postgres://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/aegispub?sslmode=disable"
+      AEGIS_MASTER_KEY: "${AEGIS_MASTER_KEY}"
+      AEGIS_ADMIN_API_KEY: "${AEGIS_ADMIN_API_KEY}"
+      AEGIS_OIDC_ISSUERS: '[{"name":"glassreef","issuer_url":"https://auth.glassreef.app/realms/glassreef","audience":"","admin_role":"aegis-admin"},{"name":"aegispub","issuer_url":"https://auth.glassreef.app/realms/aegispub","audience":"aegispub","admin_role":"aegis-admin"}]'
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+      OTEL_SERVICE_NAME: "aegispub-glassreef"
+    ports:
+      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8088:8080"
 
   # Optional Tier-1 DMZ Federated Group Chat (Matrix Commons): `docker compose --profile matrix up -d`
   tuwunel:
