@@ -23,8 +23,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      otel-collector:
-        condition: service_started
     command: ["start", "--import-realm"]
     environment:
       KC_DB: postgres
@@ -250,8 +248,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      otel-collector:
-        condition: service_started
     environment:
       GTS_HOST: ${GLASSREEF_COMMONS_HOST:-localhost:8088}
       GTS_PROTOCOL: ${GLASSREEF_COMMONS_SCHEME:-http}
