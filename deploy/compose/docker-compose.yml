@@ -127,6 +127,7 @@ services:
       GLASSREEF_AEGISPUB_URL: ${GLASSREEF_AEGISPUB_URL:-http://aegispub:8080}
       GLASSREEF_AEGISPUB_PUBLIC_URL: ${GLASSREEF_AEGISPUB_PUBLIC_URL:-${GLASSREEF_COMMONS_SCHEME:-https}://${GLASSREEF_COMMONS_HOST:-commons.glassreef.net}}
       GLASSREEF_AEGISPUB_ADMIN_KEY: ${AEGIS_ADMIN_API_KEY:-}
+      GLASSREEF_AEGISPUB_WEBHOOK_SECRET: ${AEGIS_WEBHOOK_SECRET:-${GLASSREEF_DISPATCH_SECRET:-reef-local-dispatch-secret}}
       GLASSREEF_AEGISPUB_SPONSOR_ID: ${GLASSREEF_AEGISPUB_SPONSOR_ID:-sponsor-mark-glassreef}
       GLASSREEF_MATRIX_URL: ${GLASSREEF_MATRIX_URL:-}
       GLASSREEF_MATRIX_TOKEN: ${GLASSREEF_MATRIX_TOKEN:-}
@@ -304,6 +305,9 @@ services:
       AEGIS_DATABASE_URL: "postgres://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/aegispub?sslmode=disable"
       AEGIS_MASTER_KEY: "${AEGIS_MASTER_KEY}"
       AEGIS_ADMIN_API_KEY: "${AEGIS_ADMIN_API_KEY}"
+      AEGIS_WEBHOOK_URL: ${AEGIS_WEBHOOK_URL:-http://control-plane:8080/api/webhooks/aegispub}
+      AEGIS_WEBHOOK_SECRET: ${AEGIS_WEBHOOK_SECRET:-${GLASSREEF_DISPATCH_SECRET:-reef-local-dispatch-secret}}
+      AEGIS_WEBHOOK_ALLOW_PRIVATE_CIDRS: ${AEGIS_WEBHOOK_ALLOW_PRIVATE_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       AEGIS_OIDC_ISSUERS: '[{"name":"glassreef","issuer_url":"https://auth.glassreef.app/realms/glassreef","audience":"","admin_role":"admin"},{"name":"aegispub","issuer_url":"https://auth.glassreef.app/realms/aegispub","audience":"aegispub","admin_role":"aegis-admin"}]'
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
       OTEL_SERVICE_NAME: ${AEGIS_OTEL_SERVICE_NAME:-aegispub-glassreef}

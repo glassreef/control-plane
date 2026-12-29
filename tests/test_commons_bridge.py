@@ -522,3 +522,79 @@ def test_aegispub_dashboard_propagates_w3c_traceparent(monkeypatch):
     assert len(parts) == 4
     assert len(parts[2]) == 16
 
+
+def test_aegispub_push_webhook_verifies_hmac_and_ingests_mention(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    secret = "test-aegis-webhook-secret"
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("GLASSREEF_DEFAULT_TENANT_ID", "tenant-wh")
+
+    payload = {
+        "event_id": "evt_wh_1",
+        "event_type": "note.received",
+        "recipient_handle": "@chief_of_staff@commons.glassreef.net",
+        "note_id": "https://mastodon.social/users/alice/statuses/999",
+        "sender_handle": "@alice@mastodon.social",
+        "sender_name": "Alice",
+        "sender_is_bot": False,
+        "visibility": "direct",
+        "content_text": "@chief_of_staff hello via instant webhook!",
+    }
+    raw = json.dumps(payload).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = "sha256=" + hmac.new(secret.encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+
+    client = TestClient(main.app)
+
+    # Bad signature must be rejected with 401
+    bad = client.post(
+        "/api/webhooks/aegispub",
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Aegis-Event": "note.received",
+            "X-Aegis-Timestamp": ts,
+            "X-Aegis-Signature-256": "sha256=0000",
+        },
+    )
+    assert bad.status_code == 401
+
+    # Valid signature ingests into quarantined triage & pending draft
+    ok = client.post(
+        "/api/webhooks/aegispub",
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Aegis-Event": "note.received",
+            "X-Aegis-Delivery-Id": "deliv-1",
+            "X-Aegis-Timestamp": ts,
+            "X-Aegis-Signature-256": sig,
+        },
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["ok"] is True
+    assert body["result"]["action"] == "queued_for_approval"
+    assert body["result"]["draft"]["target_profile"] == "chief_of_staff"
+    assert body["result"]["draft"]["sender_acct"] == "alice@mastodon.social"
+
+    # Re-delivering the same note_id deduplicates cleanly
+    dup = client.post(
+        "/api/webhooks/aegispub",
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Aegis-Event": "note.received",
+            "X-Aegis-Delivery-Id": "deliv-2",
+            "X-Aegis-Timestamp": ts,
+            "X-Aegis-Signature-256": sig,
+        },
+    )
+    assert dup.status_code == 200
+    assert dup.json()["result"]["action"] == "duplicate"
+
+

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -677,3 +681,117 @@ async def api_aegispub_update_theme(request: Request):
         metadata={"theme": theme, "mode": mode},
     )
     return {"ok": True, "theme": data.get("preset") or data.get("theme") or theme, "mode": data.get("mode") or mode}
+
+
+# ---------------------------------------------------------------------------
+# Real-Time AegisPub Signed Push Webhook Receiver (AegisPub -> Control Plane)
+# ---------------------------------------------------------------------------
+def _aegispub_webhook_secret() -> str:
+    return (
+        os.getenv("GLASSREEF_AEGISPUB_WEBHOOK_SECRET")
+        or os.getenv("AEGIS_WEBHOOK_SECRET")
+        or ""
+    ).strip()
+
+
+def _verify_aegispub_webhook_signature(secret: str, timestamp: str, raw_body: bytes, header_sig: str) -> bool:
+    if not secret or not timestamp or not header_sig:
+        return False
+    try:
+        ts_int = int(timestamp.strip())
+    except ValueError:
+        return False
+    if abs(int(time.time()) - ts_int) > 300:
+        return False
+    mac = hmac.new(secret.encode("utf-8"), f"{timestamp.strip()}.".encode("utf-8") + raw_body, hashlib.sha256)
+    expected = "sha256=" + mac.hexdigest()
+    return hmac.compare_digest(expected, header_sig.strip())
+
+
+@router.post("/api/webhooks/aegispub")
+async def api_aegispub_webhook(request: Request):
+    """Receive HMAC-SHA256-signed real-time push webhooks from AegisPub (zero polling)."""
+    secret = _aegispub_webhook_secret()
+    if not secret:
+        raise HTTPException(status_code=503, detail="AegisPub webhook secret is not configured.")
+
+    raw_body = await request.body()
+    ts = request.headers.get("x-aegis-timestamp", "")
+    sig = request.headers.get("x-aegis-signature-256", "")
+    if not _verify_aegispub_webhook_signature(secret, ts, raw_body, sig):
+        raise HTTPException(status_code=401, detail="Invalid or expired AegisPub webhook signature.")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid webhook JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Webhook payload must be a JSON object.")
+
+    event_type = str(request.headers.get("x-aegis-event") or payload.get("event_type") or "").strip()
+    delivery_id = str(request.headers.get("x-aegis-delivery-id") or payload.get("event_id") or "").strip()
+    tenant_id = (
+        (os.getenv("GLASSREEF_DEFAULT_TENANT_ID") or "").strip()
+        or _request_tenant_id(request)
+        or "reef-default"
+    )
+
+    with start_reef_span(
+        "aegispub.webhook.receive",
+        {"aegis.event_type": event_type, "aegis.delivery_id": delivery_id, "reef.tenant_id": tenant_id},
+    ):
+        if event_type == "note.received":
+            recip = str(payload.get("recipient_handle") or "").strip().lstrip("@")
+            target_profile = recip.split("@", 1)[0].lower() if recip else "chief_of_staff"
+            sender_handle = str(payload.get("sender_handle") or "").strip().lstrip("@")
+            sender_uri = str(payload.get("sender_uri") or "").strip()
+            if not sender_handle and sender_uri:
+                from dmz.adapters.activitypub import _actor_uri_to_acct
+
+                sender_handle = _actor_uri_to_acct(sender_uri)
+            sender_acct = sender_handle or "unknown"
+            note_id = str(payload.get("note_id") or delivery_id or secrets.token_hex(6))
+            notif = {
+                "id": note_id,
+                "type": "mention",
+                "account": {
+                    "acct": sender_acct,
+                    "username": sender_acct.split("@", 1)[0],
+                    "display_name": str(payload.get("sender_name") or sender_acct),
+                    "bot": bool(payload.get("sender_is_bot", False)),
+                },
+                "status": {
+                    "id": note_id,
+                    "content": str(payload.get("content_text") or ""),
+                    "visibility": str(payload.get("visibility") or "public"),
+                    "in_reply_to_id": payload.get("in_reply_to") or None,
+                },
+            }
+            res = ingest_commons_notification(tenant_id, notif, target_profile=target_profile)
+            record_audit_event(
+                tenant_id=tenant_id,
+                actor_type="system",
+                actor_id="aegispub-webhook",
+                event_type="commons.aegispub.note_received",
+                target=note_id,
+                card_id=res.get("card_id"),
+                decision="allow",
+                metadata={
+                    "delivery_id": delivery_id,
+                    "target_profile": target_profile,
+                    "sender": sender_acct,
+                    "action": res.get("action"),
+                },
+            )
+            return {"ok": True, "event": event_type, "delivery_id": delivery_id, "result": res}
+
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type="system",
+            actor_id="aegispub-webhook",
+            event_type=f"commons.aegispub.{event_type or 'event'}",
+            target=delivery_id or "aegispub",
+            decision="allow",
+            metadata={"delivery_id": delivery_id, "event_type": event_type},
+        )
+        return {"ok": True, "event": event_type, "delivery_id": delivery_id}
