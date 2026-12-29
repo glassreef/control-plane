@@ -277,7 +277,7 @@ services:
 
   # AegisPub ActivityPub Server (replaces GoToSocial): `docker compose --profile aegispub up -d aegispub`
   aegispub:
-    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:latest}
+    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.1.0}
     profiles: ["aegispub"]
     restart: unless-stopped
     depends_on:
