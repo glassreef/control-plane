@@ -76,8 +76,15 @@ class ConnectorState:
         )
 
 
+_BLOCK_TAG_RE = re.compile(r"</?(?:p|div|br|li|blockquote|h[1-6])\b[^>]*>", re.IGNORECASE)
+
+
 def strip_html(raw: str) -> str:
-    text = html.unescape(_TAG_RE.sub(" ", raw or ""))
+    if not raw:
+        return ""
+    text = _BLOCK_TAG_RE.sub(" ", raw)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
     return _WS_RE.sub(" ", text).strip()
 
 
