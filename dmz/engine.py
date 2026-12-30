@@ -276,6 +276,21 @@ def ingest_dmz_message(
     state = store.load(tenant_id=tenant_id)
     channel_state = _get_channel_state(state, adapter, create=True)
 
+    # 1b. Deterministic mute check (tenant DMZ Contacts)
+    from dmz.management import is_sender_muted, record_dmz_activity, upsert_dmz_contact
+
+    if is_sender_muted(state, adapter.channel_id, msg.sender_id):
+        record_audit_event(
+            tenant_id=tenant_id,
+            actor_type="external_commons",
+            actor_id=msg.sender_id,
+            event_type=f"{adapter.audit_prefix}.{audit_noun}.muted_sender_dropped",
+            target=msg.message_id,
+            decision="deny",
+            metadata={"channel": adapter.channel_id, "reason": "sender_muted"},
+        )
+        return {"ok": False, "action": "muted_sender", "sender_id": msg.sender_id}
+
     # Deduplicate already-ingested message_id before charging rate-limit / bot-hop budgets
     existing_draft = next(
         (
@@ -367,6 +382,32 @@ def ingest_dmz_message(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     draft = adapter.enrich_draft_record(draft, msg)
+
+    contact = upsert_dmz_contact(
+        state,
+        channel_id=adapter.channel_id,
+        handle=msg.sender_id,
+        actor_kind="external_agent" if msg.sender_is_bot else "external_human",
+        direction="inbound",
+    )
+    if contact:
+        draft["contact_id"] = contact["id"]
+    draft["proposal_kind"] = "reply"
+    record_dmz_activity(
+        state,
+        channel_id=adapter.channel_id,
+        direction="inbound",
+        profile=msg.target_profile,
+        actor_handle=msg.sender_id,
+        actor_name=contact["display_name"] if contact else None,
+        text=msg.text,
+        visibility=msg.visibility or "public",
+        status="draft_pending_approval",
+        room_id=msg.room_id,
+        draft_id=draft_id,
+        card_id=card_id,
+        contact_id=contact["id"] if contact else None,
+    )
 
     channel_state["drafts"].append(draft)
     channel_state["drafts"] = channel_state["drafts"][-200:]
@@ -626,7 +667,11 @@ async def approve_dmz_draft(
     posted = await adapter.send_message(outbound, access_token=token)
     posted_id = adapter.extract_posted_id(posted)
 
+    original_draft = str(draft.get("draft_text") or "").strip()
+    was_edited = bool(text is not None and reply_text != original_draft)
     draft["status"] = "posted"
+    draft["was_edited"] = was_edited
+    draft["decided_by"] = actor_id
     draft["posted_id"] = posted_id
     if adapter.channel_id == "commons":
         draft["posted_status_id"] = posted_id
@@ -634,6 +679,33 @@ async def approve_dmz_draft(
         draft["posted_event_id"] = posted_id
     draft["posted_at"] = datetime.now(timezone.utc).isoformat()
     draft["draft_text"] = reply_text
+
+    from dmz.management import record_dmz_activity, upsert_dmz_contact
+
+    recipient_handle = str(
+        draft.get("sender_id") or draft.get("sender_acct") or draft.get("sender_mxid") or draft.get("room_id") or ""
+    )
+    contact = upsert_dmz_contact(
+        state,
+        channel_id=adapter.channel_id,
+        handle=recipient_handle,
+        direction="outbound",
+    )
+    record_dmz_activity(
+        state,
+        channel_id=adapter.channel_id,
+        direction="outbound",
+        profile=outbound.target_profile,
+        actor_handle=recipient_handle,
+        actor_name=contact["display_name"] if contact else None,
+        text=reply_text,
+        visibility=outbound.visibility,
+        status=draft["status"],
+        room_id=outbound.room_id,
+        draft_id=draft_id,
+        card_id=draft.get("card_id"),
+        contact_id=contact["id"] if contact else draft.get("contact_id"),
+    )
     store.save(state, tenant_id=tenant_id)
 
     audit_meta: dict[str, Any] = {
@@ -672,6 +744,7 @@ def reject_dmz_draft(
         raise KeyError(f"{adapter.capabilities().display_name} draft not found.")
 
     draft["status"] = "rejected"
+    draft["decided_by"] = actor_id
     draft["rejected_at"] = datetime.now(timezone.utc).isoformat()
     store.save(state, tenant_id=tenant_id)
 
@@ -727,6 +800,31 @@ async def send_dmz_message(
     )
     posted = await adapter.send_message(outbound, access_token=token)
     posted_id = adapter.extract_posted_id(posted) or outbound.room_id or adapter.channel_id
+
+    from dmz.management import record_dmz_activity, upsert_dmz_contact
+
+    st_send = store.load(tenant_id=tenant_id)
+    recipient_handle = outbound.room_id or adapter.channel_id
+    contact = upsert_dmz_contact(
+        st_send,
+        channel_id=adapter.channel_id,
+        handle=recipient_handle,
+        direction="outbound",
+    )
+    record_dmz_activity(
+        st_send,
+        channel_id=adapter.channel_id,
+        direction="outbound",
+        profile=outbound.target_profile,
+        actor_handle=recipient_handle,
+        actor_name=contact["display_name"] if contact else None,
+        text=clean_text,
+        visibility=outbound.visibility,
+        status="posted",
+        room_id=outbound.room_id,
+        contact_id=contact["id"] if contact else None,
+    )
+    store.save(st_send, tenant_id=tenant_id)
 
     audit_event = (
         "commons.status.posted"

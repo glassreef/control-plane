@@ -294,3 +294,58 @@ def test_load_extra_dmz_adapters_validates_and_loads():
     # Valid module:Class spec loads and registers cleanly
     loaded = load_extra_dmz_adapters("tests.test_dmz_adapters:FakeZulipAdapter")
     assert loaded == ["mock_zulip"]
+
+
+def test_dmz_approve_and_send_surface_upstream_http_errors():
+    import httpx
+
+    class RejectingAdapter(FakeZulipAdapter):
+        channel_id = "mock_reject"
+
+        def __init__(self, status_code: int, body: dict | str):
+            super().__init__()
+            self._status_code = status_code
+            self._body = body
+
+        async def send_message(self, msg: OutboundDmzMessage, *, access_token: str):
+            req = httpx.Request("POST", "http://aegispub:8080/api/v1/actors/architect/notes")
+            if isinstance(self._body, dict):
+                resp = httpx.Response(self._status_code, json=self._body, request=req)
+            else:
+                resp = httpx.Response(self._status_code, text=self._body, request=req)
+            resp.raise_for_status()
+            return {}
+
+    # 1. Upstream 403 governance denial (e.g. AegisPub max_bot_hops_reached) surfaces as 403 with reason
+    adapter_403 = RejectingAdapter(
+        403, {"error": "governance action denied", "reason": "max_bot_hops_reached"}
+    )
+    register_dmz_adapter(adapter_403)
+    ing = dmz_engine.ingest_dmz_message(adapter_403, "reef-default", _zulip_msg(msg_id="z-hop-1"))
+    draft_id = ing["draft"]["id"]
+
+    client = TestClient(main.app)
+    resp = client.post(f"/api/dmz/mock_reject/drafts/{draft_id}/approve", json={})
+    assert resp.status_code == 403
+    assert "max_bot_hops_reached" in resp.json()["detail"]
+    assert "governance action denied" in resp.json()["detail"]
+
+    # 2. Direct send with upstream 429 rate-limit surfaces as 429 with message
+    adapter_429 = RejectingAdapter(429, {"error": "daily_post_limit_reached"})
+    register_dmz_adapter(adapter_429)
+    resp_429 = client.post(
+        "/api/dmz/mock_reject/send",
+        json={"room_id": "stream:public", "text": "Hello"},
+    )
+    assert resp_429.status_code == 429
+    assert "daily_post_limit_reached" in resp_429.json()["detail"]
+
+    # 3. Upstream 500 remains 502 Bad Gateway with upstream body included
+    adapter_500 = RejectingAdapter(500, "internal upstream error")
+    register_dmz_adapter(adapter_500)
+    resp_500 = client.post(
+        "/api/dmz/mock_reject/send",
+        json={"room_id": "stream:public", "text": "Hello"},
+    )
+    assert resp_500.status_code == 502
+    assert "internal upstream error" in resp_500.json()["detail"]
