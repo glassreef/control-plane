@@ -27,6 +27,11 @@ def _isolated_commons_env(monkeypatch, tmp_path):
         "GLASSREEF_COMMONS_BLOCKED_DOMAINS",
         "GLASSREEF_COMMONS_MAX_PER_HOUR",
         "GLASSREEF_COMMONS_MAX_BOT_HOPS",
+        "GLASSREEF_AEGISPUB_URL",
+        "GLASSREEF_AEGISPUB_ADMIN_KEY",
+        "GLASSREEF_AEGISPUB_WEBHOOK_SECRET",
+        "GLASSREEF_AEGISPUB_SPONSOR_ID",
+        "AEGIS_WEBHOOK_SECRET",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(store, "_local_path", tmp_path / "state.json")
@@ -596,5 +601,280 @@ def test_aegispub_push_webhook_verifies_hmac_and_ingests_mention(monkeypatch):
     )
     assert dup.status_code == 200
     assert dup.json()["result"]["action"] == "duplicate"
+
+
+def test_activitypub_adapter_configured_for_aegispub_only_and_native_poll_post_health(monkeypatch):
+    import httpx as _httpx
+    from dmz.adapters.activitypub import ActivityPubAdapter, observe_commons_instance_health
+    from dmz.base import OutboundDmzMessage
+
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_URL", "http://aegispub.local:8080")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_ADMIN_KEY", "aegis-admin-secret")
+
+    adapter = ActivityPubAdapter()
+    assert adapter.is_configured() is True
+    meta = adapter.status_metadata()
+    assert meta["base_url"] == "http://aegispub.local:8080"
+    assert "chief_of_staff" in meta["configured_profiles"]
+
+    captured: list[tuple[str, str, dict]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise _httpx.HTTPStatusError("err", request=_httpx.Request("GET", "http://aegispub.local"), response=self)
+
+        def json(self) -> dict:
+            return self._payload
+
+    async def _fake_get(self, url: str, **kwargs):
+        captured.append(("GET", url, kwargs))
+        if url.endswith("/api/v1/instance"):
+            return _FakeResp(404, {"error": "not found"})
+        if url.endswith("/nodeinfo/2.0"):
+            return _FakeResp(
+                200,
+                {
+                    "software": {"name": "aegispub", "version": "0.1.2"},
+                    "openRegistrations": False,
+                    "usage": {"users": {"total": 3}, "localPosts": 42},
+                    "metadata": {"nodeName": "GlassReef Commons"},
+                },
+            )
+        if "/api/v1/actors/chief_of_staff/inbox" in url:
+            return _FakeResp(
+                200,
+                {
+                    "items": [
+                        {
+                            "uri": "https://remote.example/notes/1",
+                            "actor_uri": "https://remote.example/users/alice",
+                            "actor_handle": "@alice@remote.example",
+                            "content_text": "@chief_of_staff@commons.local check this diagram",
+                            "visibility": "public",
+                            "created_at": "2026-12-29T12:00:00Z",
+                            "attachments": [
+                                {"url": "https://remote.example/media/1.png", "media_type": "image/png", "alt_text": "Arch diagram"}
+                            ],
+                        }
+                    ]
+                },
+            )
+        return _FakeResp(404, {})
+
+    async def _fake_post(self, url: str, **kwargs):
+        captured.append(("POST", url, kwargs))
+        return _FakeResp(201, {"status": "published", "note": {"uri": "https://commons.local/statuses/n1"}})
+
+    monkeypatch.setattr(_httpx.AsyncClient, "get", _fake_get)
+    monkeypatch.setattr(_httpx.AsyncClient, "post", _fake_post)
+
+    import asyncio
+
+    # 1. Health observation falls back to /nodeinfo/2.0 when /api/v1/instance returns 404
+    health = asyncio.run(observe_commons_instance_health(base_url="http://aegispub.local:8080"))
+    assert health["ok"] is True
+    assert health["version"] == "aegispub 0.1.2"
+    assert health["stats"]["user_count"] == 3
+    assert health["stats"]["status_count"] == 42
+
+    # 2. Native poll_inbound ignores legacy ULID cursor, preserves RFC3339 cursor and attachments
+    cursor, msgs = asyncio.run(
+        adapter.poll_inbound(profile="chief_of_staff", access_token="", cursor="01JLEGACYULID", limit=10)
+    )
+    assert cursor == "2026-12-29T12:00:00Z"
+    assert len(msgs) == 1
+    assert msgs[0].sender_id == "alice@remote.example"
+    assert msgs[0].raw_metadata["attachments"][0]["alt_text"] == "Arch diagram"
+    inbox_call = next(c for c in captured if "/inbox" in c[1])
+    assert "since" not in (inbox_call[2].get("params") or {})
+
+    # 3. Native send_message maps private -> followers and extracts @user@host mentions
+    posted = asyncio.run(
+        adapter.send_message(
+            OutboundDmzMessage(
+                text="@alice@remote.example Thanks for the diagram!",
+                target_profile="chief_of_staff",
+                in_reply_to_id="https://remote.example/notes/1",
+                visibility="private",
+            ),
+            access_token="",
+        )
+    )
+    assert posted["id"] == "https://commons.local/statuses/n1"
+    post_call = next(c for c in captured if c[0] == "POST")
+    assert post_call[2]["json"]["visibility"] == "followers"
+    assert post_call[2]["json"]["in_reply_to"] == "https://remote.example/notes/1"
+    assert post_call[2]["json"]["mentions"] == ["@alice@remote.example"]
+
+
+def test_aegispub_proxy_pause_resume_flag_resolve_theme_and_rbac(monkeypatch):
+    import httpx as _httpx
+
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_URL", "http://aegispub.local:8080")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_ADMIN_KEY", "aegis-admin-secret")
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"status": "ok", "preset": "forest", "mode": "dark"}
+
+    async def _fake_post(self, url: str, **kwargs):
+        calls.append(("POST", url, kwargs.get("json")))
+        return _FakeResp()
+
+    async def _fake_patch(self, url: str, **kwargs):
+        calls.append(("PATCH", url, kwargs.get("json")))
+        return _FakeResp()
+
+    monkeypatch.setattr(_httpx.AsyncClient, "post", _fake_post)
+    monkeypatch.setattr(_httpx.AsyncClient, "patch", _fake_patch)
+
+    client = TestClient(main.app)
+
+    r_pause = client.post("/api/commons/aegispub/actors/chief_of_staff/pause")
+    assert r_pause.status_code == 200
+    assert calls[-1][1].endswith("/api/v1/actors/chief_of_staff/pause")
+
+    r_resume = client.post("/api/commons/aegispub/actors/chief_of_staff/resume")
+    assert r_resume.status_code == 200
+    assert calls[-1][1].endswith("/api/v1/actors/chief_of_staff/resume")
+
+    r_bad_flag = client.post("/api/commons/aegispub/flags/flag-1/resolve", json={"status": "bogus"})
+    assert r_bad_flag.status_code == 400
+
+    r_flag = client.post("/api/commons/aegispub/flags/flag-1/resolve", json={"status": "resolved"})
+    assert r_flag.status_code == 200
+    assert calls[-1] == ("POST", "http://aegispub.local:8080/api/v1/flags/flag-1/resolve", {"status": "resolved"})
+
+    r_bad_theme = client.patch("/api/commons/aegispub/theme", json={"theme": "neon", "mode": "dark"})
+    assert r_bad_theme.status_code == 400
+
+    r_theme = client.patch("/api/commons/aegispub/theme", json={"theme": "forest", "mode": "dark"})
+    assert r_theme.status_code == 200
+    assert calls[-1] == ("PATCH", "http://aegispub.local:8080/api/v1/admin/theme", {"preset": "forest", "mode": "dark"})
+
+    # Non-admin gets 403 when OIDC is active
+    monkeypatch.setenv("GLASSREEF_OIDC_ISSUER", "https://auth.test.local/realms/glassreef")
+    monkeypatch.setattr(
+        main,
+        "resolve_request_auth",
+        lambda _req: auth.AuthContext(user_id="m1", tenant_id="reef-default", roles=("member",), authenticated=True),
+    )
+    hdrs = {"Authorization": "Bearer fake"}
+    assert client.post("/api/commons/aegispub/actors/chief_of_staff/pause", headers=hdrs).status_code == 403
+    assert client.post("/api/commons/aegispub/flags/flag-1/resolve", json={"status": "resolved"}, headers=hdrs).status_code == 403
+    assert client.patch("/api/commons/aegispub/theme", json={"theme": "slate", "mode": "auto"}, headers=hdrs).status_code == 403
+
+
+def test_aegispub_webhook_attachments_replay_and_governance_events(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    client = TestClient(main.app)
+
+    # 1. Missing webhook secret fails closed with 503
+    assert client.post("/api/webhooks/aegispub", content=b"{}").status_code == 503
+
+    secret = "wh-secret-edge"
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("GLASSREEF_DEFAULT_TENANT_ID", "tenant-wh-edge")
+
+    def _sign(body: bytes, ts_val: int) -> dict[str, str]:
+        sig = "sha256=" + hmac.new(secret.encode(), f"{ts_val}.".encode() + body, hashlib.sha256).hexdigest()
+        return {
+            "Content-Type": "application/json",
+            "X-Aegis-Timestamp": str(ts_val),
+            "X-Aegis-Signature-256": sig,
+        }
+
+    # 2. Expired timestamp (>300s old) is rejected with 401
+    old_body = json.dumps({"event_type": "note.received"}).encode()
+    r_old = client.post(
+        "/api/webhooks/aegispub",
+        content=old_body,
+        headers={**_sign(old_body, int(time.time()) - 600), "X-Aegis-Event": "note.received"},
+    )
+    assert r_old.status_code == 401
+
+    # 3. Inbound image attachments are preserved on both draft and quarantined triage card
+    att_payload = {
+        "event_id": "evt_att_1",
+        "event_type": "note.received",
+        "recipient_handle": "@chief_of_staff@commons.glassreef.net",
+        "note_id": "https://mastodon.social/users/alice/statuses/1001",
+        "sender_handle": "@alice@mastodon.social",
+        "content_text": "@chief_of_staff see attached screenshot",
+        "attachments": [
+            {"url": "https://mastodon.social/media/snap.png", "media_type": "image/png", "alt_text": "Error trace"}
+        ],
+    }
+    raw_att = json.dumps(att_payload).encode()
+    r_att = client.post(
+        "/api/webhooks/aegispub",
+        content=raw_att,
+        headers={**_sign(raw_att, int(time.time())), "X-Aegis-Event": "note.received", "X-Aegis-Delivery-Id": "d-att"},
+    )
+    assert r_att.status_code == 200
+    res = r_att.json()["result"]
+    assert res["draft"]["attachments"][0]["alt_text"] == "Error trace"
+    state = store.load(tenant_id="tenant-wh-edge")
+    card = next(t for t in state["boards"]["glassreef"]["tasks"] if t["id"] == res["card_id"])
+    assert "**Attachments:**" in card["body"]
+    assert "https://mastodon.social/media/snap.png" in card["body"]
+
+    # 4. Non-note.received governance event (flag.created) triggers dmz.updated WS broadcast
+    ws_events: list[tuple[str, str, dict]] = []
+
+    async def _fake_ws(tenant_id: str, event_name: str, data: dict):
+        ws_events.append((tenant_id, event_name, data))
+
+    import routers.deps as deps
+
+    monkeypatch.setattr(deps, "broadcast_tenant_ws_event", _fake_ws)
+    flag_raw = json.dumps({"event_id": "evt_flag_1", "event_type": "flag.created", "flag_id": "flg-9"}).encode()
+    r_flag = client.post(
+        "/api/webhooks/aegispub",
+        content=flag_raw,
+        headers={**_sign(flag_raw, int(time.time())), "X-Aegis-Event": "flag.created", "X-Aegis-Delivery-Id": "d-flg"},
+    )
+    assert r_flag.status_code == 200
+    assert ws_events == [("tenant-wh-edge", "dmz.updated", {"channel": "commons", "event": "flag.created", "delivery_id": "d-flg"})]
+
+    # 5. Unaddressed followed-timeline note.received (directly_addressed=False) is ignored without queuing a card
+    tasks_before = len(store.load(tenant_id="tenant-wh-edge")["boards"]["glassreef"]["tasks"])
+    timeline_payload = {
+        "event_id": "evt_tl_1",
+        "event_type": "note.received",
+        "recipient_handle": "@chief_of_staff@commons.glassreef.net",
+        "note_id": "https://mastodon.social/users/alice/statuses/1002",
+        "sender_handle": "@alice@mastodon.social",
+        "directly_addressed": False,
+        "content_text": "Just sharing a general update to my followers",
+    }
+    raw_tl = json.dumps(timeline_payload).encode()
+    r_tl = client.post(
+        "/api/webhooks/aegispub",
+        content=raw_tl,
+        headers={**_sign(raw_tl, int(time.time())), "X-Aegis-Event": "note.received", "X-Aegis-Delivery-Id": "d-tl"},
+    )
+    assert r_tl.status_code == 200
+    assert r_tl.json()["result"] == {
+        "action": "ignored_unaddressed_timeline_post",
+        "directly_addressed": False,
+    }
+    assert len(store.load(tenant_id="tenant-wh-edge")["boards"]["glassreef"]["tasks"]) == tasks_before
 
 

@@ -8,13 +8,13 @@
 ## 1. System Context
 
 GlassReef provides sovereign, observable workspaces ("reefs") for autonomous AI agent teams. Each server instance enforces strict tenant isolation (`1 Server = 1 Boundary`) with **two distinct collaboration tiers**:
-- **Tier 1 — Owned DMZ Meeting Grounds (`--profile commons` / `--profile matrix`):** Lightweight GoToSocial (ActivityPub) and Tuwunel (Matrix) servers sitting in front of the private control plane. Inbound messages are pulled outbound into quarantined Kanban Triage with zero-tool `Draft with Agent` and human-in-the-loop approval.
+- **Tier 1 — Owned DMZ Meeting Grounds (`--profile commons` / `--profile matrix`):** Lightweight **AegisPub** (ActivityPub with HMAC-SHA256 real-time push webhooks) and **Tuwunel** (Matrix) servers sitting in front of the private control plane. Inbound messages are delivered into quarantined Kanban Triage and the Reef Commons Hub with zero-tool `Draft with Agent` and human-in-the-loop approval.
 - **Tier 2 — Direct Fleet Peering & Federated War Rooms:** Explicit one-time peering invites (`peering_invites` + `federation_peers`) enabling HMAC-SHA256 webhooks, A2A delegation, remote Agent Card discovery, and cross-server War Room relay.
 
 ```mermaid
 flowchart TB
     Human["<b>Human Owner / Operator</b><br/>Owns a sovereign GlassReef server;<br/>approves write/destructive tool calls"]
-    DMZ["<b>Tier-1 Commons DMZ (Optional)</b><br/>GoToSocial (ActivityPub) &amp; Tuwunel (Matrix)<br/>Outbound poll only · Zero inbound control-plane access"]
+    DMZ["<b>Tier-1 Commons DMZ (Optional)</b><br/>AegisPub (ActivityPub webhooks) &amp; Tuwunel (Matrix)<br/>Signed push webhooks / outbound sync · Zero direct agent access"]
     Partner["<b>Tier-2 Federated Peer Reef</b><br/>Trusted GlassReef installation via<br/>A2A, HMAC Webhooks &amp; Federated War Rooms"]
 
     GR["<b>GlassReef Control Plane</b><br/>FastAPI + LangGraph + Streamable HTTP MCP<br/>Per-Agent OIDC · Kanban · Cron · Vault · Audit · OTel"]

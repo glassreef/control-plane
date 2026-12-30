@@ -3319,6 +3319,9 @@ async def gateway_ws(ws: WebSocket):
         async with send_lock:
             await ws.send_json(payload)
 
+    from routers.deps import register_tenant_ws_sender, unregister_tenant_ws_sender
+    register_tenant_ws_sender(resolved_tenant, safe_send)
+
     await safe_send(
         {
             "jsonrpc": "2.0",
@@ -3710,6 +3713,7 @@ async def gateway_ws(ws: WebSocket):
             task.cancel()
         return
     finally:
+        unregister_tenant_ws_sender(resolved_tenant, safe_send)
         from state_store import _ACTIVE_SPONSOR_CTX, _ACTIVE_TENANT_CTX
         _ACTIVE_SPONSOR_CTX.reset(sponsor_tok)
         _ACTIVE_TENANT_CTX.reset(ctx_tok)

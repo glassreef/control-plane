@@ -117,6 +117,24 @@ spec:
                 secretKeyRef:
                   name: {{ include "glassreef-stack.secretName" . }}
                   key: GLASSREEF_MCP_SIGNING_SECRET
+            {{- if .Values.aegispub.enabled }}
+            - name: GLASSREEF_AEGISPUB_URL
+              value: {{ printf "http://aegispub:%v" (.Values.aegispub.port | default 8080) | quote }}
+            - name: GLASSREEF_AEGISPUB_PUBLIC_URL
+              value: {{ printf "%s://%s" (.Values.aegispub.scheme | default .Values.global.publicScheme) (.Values.aegispub.hostDomain | default .Values.ingress.hosts.aegispub | default "aegispub") | quote }}
+            - name: GLASSREEF_AEGISPUB_SPONSOR_ID
+              value: {{ .Values.aegispub.sponsorId | default "sponsor-k8s-glassreef" | quote }}
+            - name: GLASSREEF_AEGISPUB_ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_ADMIN_API_KEY
+            - name: GLASSREEF_AEGISPUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_WEBHOOK_SECRET
+            {{- end }}
             - name: GLASSREEF_CONNECT_API_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from fastapi import HTTPException, Request, WebSocket
 
@@ -141,3 +141,48 @@ def request_base_tenant_id(request: Request) -> str:
     if auth_ctx is not None:
         return auth_ctx.tenant_id
     return (request.headers.get("x-glassreef-tenant-id") or "reef-default").strip() or "reef-default"
+
+
+# ---------------------------------------------------------------------------
+# Tenant-Scoped Live WebSocket Event Broadcast (e.g. AegisPub push webhooks)
+# ---------------------------------------------------------------------------
+
+_WsSender = Callable[[dict[str, Any]], Awaitable[None]]
+_TENANT_WS_SENDERS: dict[str, set[_WsSender]] = {}
+
+
+def register_tenant_ws_sender(tenant_id: str, sender: _WsSender) -> None:
+    _TENANT_WS_SENDERS.setdefault(tenant_id, set()).add(sender)
+
+
+def unregister_tenant_ws_sender(tenant_id: str, sender: _WsSender) -> None:
+    bucket = _TENANT_WS_SENDERS.get(tenant_id)
+    if not bucket:
+        return
+    bucket.discard(sender)
+    if not bucket:
+        _TENANT_WS_SENDERS.pop(tenant_id, None)
+
+
+async def broadcast_tenant_ws_event(
+    tenant_id: str,
+    method: str,
+    params: dict[str, Any] | None = None,
+) -> int:
+    """Push a JSON-RPC 2.0 notification to all active WebSocket clients for `tenant_id`."""
+    senders = list(_TENANT_WS_SENDERS.get(tenant_id) or ())
+    if not senders:
+        return 0
+    payload: dict[str, Any] = {
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params or {},
+    }
+    delivered = 0
+    for sender in senders:
+        try:
+            await sender(payload)
+            delivered += 1
+        except Exception:
+            unregister_tenant_ws_sender(tenant_id, sender)
+    return delivered

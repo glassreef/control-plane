@@ -751,6 +751,32 @@ async def api_aegispub_webhook(request: Request):
                 sender_handle = _actor_uri_to_acct(sender_uri)
             sender_acct = sender_handle or "unknown"
             note_id = str(payload.get("note_id") or delivery_id or secrets.token_hex(6))
+            if payload.get("directly_addressed") is False:
+                record_audit_event(
+                    tenant_id=tenant_id,
+                    actor_type="system",
+                    actor_id="aegispub-webhook",
+                    event_type="commons.aegispub.note_received",
+                    target=note_id,
+                    card_id=None,
+                    decision="allow",
+                    metadata={
+                        "delivery_id": delivery_id,
+                        "target_profile": target_profile,
+                        "sender": sender_acct,
+                        "action": "ignored_unaddressed_timeline_post",
+                        "directly_addressed": False,
+                    },
+                )
+                return {
+                    "ok": True,
+                    "event": event_type,
+                    "delivery_id": delivery_id,
+                    "result": {
+                        "action": "ignored_unaddressed_timeline_post",
+                        "directly_addressed": False,
+                    },
+                }
             notif = {
                 "id": note_id,
                 "type": "mention",
@@ -765,6 +791,11 @@ async def api_aegispub_webhook(request: Request):
                     "content": str(payload.get("content_text") or ""),
                     "visibility": str(payload.get("visibility") or "public"),
                     "in_reply_to_id": payload.get("in_reply_to") or None,
+                    **(
+                        {"attachments": payload["attachments"]}
+                        if isinstance(payload.get("attachments"), list) and payload["attachments"]
+                        else {}
+                    ),
                 },
             }
             res = ingest_commons_notification(tenant_id, notif, target_profile=target_profile)
@@ -783,6 +814,18 @@ async def api_aegispub_webhook(request: Request):
                     "action": res.get("action"),
                 },
             )
+            from routers.deps import broadcast_tenant_ws_event
+
+            await broadcast_tenant_ws_event(
+                tenant_id,
+                "dmz.updated",
+                {
+                    "channel": "commons",
+                    "event": event_type,
+                    "card_id": res.get("card_id"),
+                    "action": res.get("action"),
+                },
+            )
             return {"ok": True, "event": event_type, "delivery_id": delivery_id, "result": res}
 
         record_audit_event(
@@ -793,5 +836,16 @@ async def api_aegispub_webhook(request: Request):
             target=delivery_id or "aegispub",
             decision="allow",
             metadata={"delivery_id": delivery_id, "event_type": event_type},
+        )
+        from routers.deps import broadcast_tenant_ws_event
+
+        await broadcast_tenant_ws_event(
+            tenant_id,
+            "dmz.updated",
+            {
+                "channel": "commons",
+                "event": event_type or "event",
+                "delivery_id": delivery_id,
+            },
         )
         return {"ok": True, "event": event_type, "delivery_id": delivery_id}

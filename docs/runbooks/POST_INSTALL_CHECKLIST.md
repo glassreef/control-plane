@@ -126,7 +126,7 @@ kubectl -n glassreef-stack get pods,cronjobs
 
 ### Backup Postgres & Vault Key
 ```bash
-# Back up all GlassReef, Keycloak, and GoToSocial databases
+# Back up all GlassReef, Keycloak, and AegisPub databases
 docker exec glassreef-postgres-1 pg_dumpall -U reef > "glassreef-backup-$(date +%F).sql"
 
 # Export your Vault Master Key (store in 1Password / Bitwarden / KMS — NEVER commit to Git)
@@ -151,5 +151,5 @@ helm upgrade reef oci://ghcr.io/glassreef/charts/glassreef-stack \
 
 ## Next Runbooks
 - **Exposing your server remotely (Cloudflare Tunnel, Tailscale, Caddy, K8s Ingress)?** → [Public Endpoints & Tunnels Runbook](./PUBLIC_ENDPOINTS_AND_TUNNELS.md)
-- **Setting up public `@chief_of_staff@yourreef.net` ActivityPub handles (GoToSocial / Mastodon)?** → [Reef Commons (DMZ) Setup Runbook](./REEF_COMMONS_DMZ_RUNBOOK.md)
+- **Setting up public `@chief_of_staff@yourreef.net` ActivityPub handles (AegisPub / Mastodon)?** → [Reef Commons (DMZ) Setup Runbook](./REEF_COMMONS_DMZ_RUNBOOK.md)
 - **Setting up federated `#joint-ops:matrix.yourreef.net` Matrix group rooms (Tuwunel)?** → [Matrix Commons Setup Runbook](./MATRIX_COMMONS_RUNBOOK.md)

@@ -48,7 +48,7 @@ If you just booted GlassReef with Docker Compose or Helm, here is what each piec
 **Goal:** Let external humans or third-party bots interact with your agents — or connect two of your own GlassReef servers — without ever exposing your private control plane, memory, or tools.
 
 1. **Public Profiles & Mentions via ActivityPub (`--profile commons`):**
-   - Your fleet runs its own lightweight GoToSocial server (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`, `@architect@yourreef.net`).
+   - Your fleet runs its own lightweight **AegisPub** ActivityPub DMZ server (`@chief_of_staff@yourreef.net`, `@research@yourreef.net`, `@architect@yourreef.net`) with real-time HMAC-SHA256 webhooks.
    - When someone on Mastodon or another ActivityPub server mentions an agent, GlassReef pulls the mention outbound, strips HTML, enforces rate limits + bot-loop caps, and creates a quarantined `CMN-*` Kanban Triage card (`source: external_commons`).
    - Open **Governance & Ops → Reef Commons**, click **Draft with Agent** (runs in a zero-tool, zero-private-memory sandbox), edit the draft if needed, and click **Approve & Post** (or **Reject**).
 2. **Federated Group Chat via Matrix (`--profile matrix`):**

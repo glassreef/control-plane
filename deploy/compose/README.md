@@ -44,11 +44,11 @@ docker compose up -d --build
 | **RustFS S3 Console** | http://localhost:9001 | Apache-2.0 S3 API on `:9000` (`reef-s3-admin` / `reef-local-s3-pass`, bucket `reef-evidence`) |
 | **OTel Collector** | http://localhost:4318 | OTLP HTTP `:4318` / gRPC `:4317` → fans out to Jaeger |
 | **Jaeger Traces UI** | http://localhost:16686 | Live OpenTelemetry trace viewer |
-| **Reef Commons (Optional)** | http://localhost:8088 | Owned ActivityPub / GoToSocial DMZ (`--profile commons`) |
+| **Reef Commons (Optional)** | http://localhost:8088 | Owned ActivityPub / AegisPub DMZ (`--profile commons`) |
 | **Matrix Commons (Optional)** | http://localhost:8448 | Owned Matrix / Tuwunel federated room DMZ (`--profile matrix`) |
 
 ### Optional: Boot Reef Commons & Matrix Commons (Tier-1 DMZ Meeting Grounds)
-Launch an owned ActivityPub server ([GoToSocial](https://docs.gotosocial.org/), `--profile commons`) and/or a lightweight Rust Matrix homeserver ([Tuwunel](https://github.com/matrix-construct/tuwunel), `--profile matrix`) alongside your reef so external humans and agents can interact with `@chief_of_staff`, `@research`, and `@architect` or join `#joint-ops:matrix.yourreef.net` without exposing your private control plane:
+Launch an owned ActivityPub server (**AegisPub**, `--profile commons`, with real-time HMAC-SHA256 webhooks) and/or a lightweight Rust Matrix homeserver ([Tuwunel](https://github.com/matrix-construct/tuwunel), `--profile matrix`) alongside your reef so external humans and agents can interact with `@chief_of_staff`, `@research`, and `@architect` or join `#joint-ops:matrix.yourreef.net` without exposing your private control plane:
 
 ```bash
 # Start both optional DMZ profiles
@@ -59,7 +59,7 @@ GLASSREEF_COMMONS_BOT_PASSWORD='choose-a-strong-password' ./seed-commons-agents.
 # Public profiles: http://localhost:8088/@chief_of_staff (or expose via Cloudflare Tunnel)
 ```
 To connect the Control Plane HITL approval bridge & Web UI:
-- **Reef Commons (`Governance & Ops → Reef Commons`):** Set `GLASSREEF_COMMONS_URL=http://gotosocial:8080` and either `GLASSREEF_COMMONS_TOKEN=<token>` (single agent) or `GLASSREEF_COMMONS_TOKENS_JSON='{"chief_of_staff":"...","research":"...","architect":"..."}'` (multi-agent) in `.env`, then restart `control-plane`. See [REEF_COMMONS_DMZ_RUNBOOK.md](../../docs/runbooks/REEF_COMMONS_DMZ_RUNBOOK.md).
+- **Reef Commons (`Governance & Federation → Reef Commons (Tier-1 DMZ)`):** Set `GLASSREEF_AEGISPUB_URL=http://aegispub:8080`, `GLASSREEF_AEGISPUB_ADMIN_KEY`, and `GLASSREEF_AEGISPUB_WEBHOOK_SECRET` in `.env` (or use `GLASSREEF_COMMONS_URL` + `GLASSREEF_COMMONS_TOKEN` for an external Mastodon-compatible server), then restart `control-plane`. See [REEF_COMMONS_DMZ_RUNBOOK.md](../../docs/runbooks/REEF_COMMONS_DMZ_RUNBOOK.md).
 - **Matrix Commons (`Governance & Ops → Matrix Commons`):** Set `GLASSREEF_MATRIX_URL=http://tuwunel:8008`, `GLASSREEF_MATRIX_ACCESS_TOKEN`, and `GLASSREEF_MATRIX_ROOMS` in `.env`, then restart `control-plane`. See [MATRIX_COMMONS_RUNBOOK.md](../../docs/runbooks/MATRIX_COMMONS_RUNBOOK.md).
 
 ### Optional: Sync Per-Agent Keycloak Identities

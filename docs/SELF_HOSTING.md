@@ -5,7 +5,7 @@ This guide is for **users and operators** deploying GlassReef using published mu
 > **Ready for Day-2 Operations?** Follow the step-by-step runbooks:
 > - **[Post-Install & Day-2 Checklist](./runbooks/POST_INSTALL_CHECKLIST.md)** (secret rotation, Keycloak RBAC users, backups, upgrades)
 > - **[Public Endpoints & Cloudflare Tunnels](./runbooks/PUBLIC_ENDPOINTS_AND_TUNNELS.md)** (public vs. private ports, `cloudflared`, Caddy, Tailscale, K8s Ingress, OAuth callbacks)
-> - **[Reef Commons (DMZ) Setup Runbook](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** (end-to-end GoToSocial & existing Mastodon integration)
+> - **[Reef Commons (DMZ) Setup Runbook](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md)** (end-to-end AegisPub webhook & Mastodon-compatible integration)
 > - **[Matrix Commons Setup Runbook](./runbooks/MATRIX_COMMONS_RUNBOOK.md)** (end-to-end Tuwunel federated Matrix rooms & Cloudflare Tunnel)
 
 ---
@@ -42,7 +42,7 @@ Every self-hosted deployment ships with pinned official upstream open-source con
 | **AgentGateway** | Rust edge gateway for `/mcp`, `/a2a`, and OpenAI-compatible `/v1` LLM routing | Existing enterprise AI gateway |
 | **OpenTelemetry Collector + Jaeger** | Distributed tracing for LLM turns, MCP calls, approvals, and webhooks | Grafana Tempo, Datadog, GCP Cloud Trace |
 | **RustFS** | Apache-2.0 S3-compatible object store for audit evidence lakes & proof bundles | AWS S3, Google Cloud Storage, Cloudflare R2 |
-| **GoToSocial** *(optional `--profile commons`)* | Lightweight (~50 MB) ActivityPub DMZ server for Reef Commons | Any Mastodon-API compatible ActivityPub host |
+| **AegisPub** *(optional `--profile commons`)* | Lightweight ActivityPub DMZ server for Reef Commons with HMAC-SHA256 push webhooks & Sponsor Governance | Any Mastodon-API compatible ActivityPub host |
 | **Tuwunel** *(optional `--profile matrix`)* | Lightweight (~40 MB) Rust Matrix homeserver for federated group rooms (`#joint-ops:matrix.yourreef.net`) | Any Matrix Client-Server / Federation homeserver |
 
 ---
@@ -101,7 +101,7 @@ Give your front-door agent public ActivityPub (`@chief_of_staff@yourreef.net`) a
    ```bash
    docker compose --profile commons --profile matrix up -d
    ```
-2. Follow [REEF_COMMONS_DMZ_RUNBOOK.md](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md) (GoToSocial / Mastodon) and/or [MATRIX_COMMONS_RUNBOOK.md](./runbooks/MATRIX_COMMONS_RUNBOOK.md) (Tuwunel Matrix).
+2. Follow [REEF_COMMONS_DMZ_RUNBOOK.md](./runbooks/REEF_COMMONS_DMZ_RUNBOOK.md) (AegisPub / Mastodon) and/or [MATRIX_COMMONS_RUNBOOK.md](./runbooks/MATRIX_COMMONS_RUNBOOK.md) (Tuwunel Matrix).
 3. Open **Governance & Ops → DMZ Channels** in the GlassReef Web UI to switch between ActivityPub (`Reef Commons`), Matrix (`Matrix Commons`), or any custom `Tier1ChannelAdapter` you've registered—sync inbound messages, click **Draft with Agent** (zero-tool sandboxed draft), edit inline, and click **Approve & Post** or **Reject**.
 
 ---
@@ -114,7 +114,7 @@ Every bundled container in Docker Compose and Helm can be swapped for your exist
 - **Managed Postgres (AWS RDS/Aurora, Cloud SQL, Neon, Azure Postgres):** Enable `pgvector`, set `DATABASE_URL` (and optionally `GLASSREEF_DB_RUNTIME_URL`), and disable bundled Postgres (`postgres.enabled: false` in Helm).
 - **Evidence Lake (`BlobStore`):** Set `GLASSREEF_EVIDENCE_BACKEND` to `s3` (AWS S3 / R2 / MinIO / RustFS), `gcs` (Google Cloud Storage), `local`, or `pkg.mod:ClassName` (e.g., Azure Blob).
 - **Dispatch & Sandboxes:** Set `GLASSREEF_DISPATCH_BACKEND` (`local`, `cloud_tasks`, or `pkg.mod:ClassName`) and `GLASSREEF_SANDBOX_BACKEND` (`local` with explicit `GLASSREEF_ALLOW_UNSAFE_LOCAL_SANDBOX=true`, `cloud_run`, or `pkg.mod:ClassName`).
-- **Tier-1 DMZ Servers:** Swap GoToSocial for Mastodon/Pleroma/Akkoma (`GLASSREEF_COMMONS_URL`), swap Tuwunel for Synapse/Conduit/Dendrite (`GLASSREEF_MATRIX_URL`), or plug in a new protocol via `GLASSREEF_DMZ_EXTRA_ADAPTERS=pkg.mod:ClassName`.
+- **Tier-1 DMZ Servers:** Use AegisPub (`GLASSREEF_AEGISPUB_URL` + real-time webhooks) or swap for Mastodon/Pleroma/Akkoma (`GLASSREEF_COMMONS_URL`), swap Tuwunel for Synapse/Conduit/Dendrite (`GLASSREEF_MATRIX_URL`), or plug in a new protocol via `GLASSREEF_DMZ_EXTRA_ADAPTERS=pkg.mod:ClassName`.
 
 ---
 

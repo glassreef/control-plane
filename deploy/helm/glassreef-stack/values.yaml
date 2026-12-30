@@ -23,6 +23,9 @@ secrets:
   vaultMasterKey: ""
   s3AccessKey: ""
   s3SecretKey: ""
+  aegisMasterKey: ""
+  aegisAdminApiKey: ""
+  aegisWebhookSecret: ""
 
 # 1. PostgreSQL 16 + pgvector (set enabled: false when using external RDS / Azure Postgres / Cloud SQL)
 postgres:
@@ -115,7 +118,37 @@ observability:
   jaegerImage: jaegertracing/all-in-one:1.62.0
   jaegerServiceType: LoadBalancer
 
-# 10. Optional Kubernetes Ingress (enables trusted HTTPS on OrbStack *.k8s.orb.local or cloud ALB/GCE/NGINX)
+# 10. Optional AegisPub ActivityPub DMZ Server (Reef Commons Tier-1 DMZ)
+aegispub:
+  enabled: false
+  replicas: 1
+  image: ghcr.io/eidolonlabs-ai/aegispub:latest
+  serviceType: ClusterIP
+  port: 8080
+  scheme: https
+  hostDomain: ""
+  accountDomain: ""
+  instanceName: "GlassReef Commons (AegisPub)"
+  database: aegispub
+  externalDatabaseUrl: ""
+  registrationMode: closed
+  trustProxyHeaders: true
+  theme: slate
+  themeMode: auto
+  sponsorUiEnabled: true
+  sponsorId: sponsor-k8s-glassreef
+  allowPrivateFederation: false
+  webhookAllowPrivateCidrs: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  otelServiceName: "aegispub-k8s"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+
+# 11. Optional Kubernetes Ingress (enables trusted HTTPS on OrbStack *.k8s.orb.local or cloud ALB/GCE/NGINX)
 ingress:
   enabled: false
   className: nginx
@@ -126,6 +159,7 @@ ingress:
     keycloak: ""
     agentgateway: ""
     jaeger: ""
+    aegispub: ""
 
 # 11. Kubernetes NetworkPolicy isolation (L4)
 networkPolicy:

@@ -16,7 +16,7 @@ flowchart LR
         D2["AgentGateway (Rust)"]
         D3["Postgres 16 (pgvector) + RustFS"]
         D4["SKIP LOCKED + Local/GCP + Jaeger"]
-        D5["GoToSocial + Tuwunel"]
+        D5["AegisPub + Tuwunel"]
     end
 
     subgraph Contracts["Narrow Contracts & Standards"]
@@ -48,7 +48,7 @@ flowchart LR
 | **2. AI / MCP Gateway** | `agentgateway.dev` (Rust) | **LiteLLM**, **Kong AI**, **Azure APIM**, **AWS AgentCore Gateway**, **Envoy AI**, **Ollama** | OpenAI `/v1/chat/completions`, Streamable HTTP **MCP**, **A2A**, W3C `traceparent` |
 | **3. Cloud Database & Evidence Lake** | PostgreSQL 16 (`pgvector`) + RustFS S3 | **AWS RDS/Aurora**, **Cloud SQL**, **Neon**, **Azure Postgres** + **AWS S3 / R2 / GCS / Azure Blob** | ANSI Postgres 16 + `pgvector` + `NOBYPASSRLS` RLS + pluggable **`BlobStore`** (`adapters/blob_store.py`) |
 | **4. Dispatch, Sandboxes & OTel** | Postgres `SKIP LOCKED` + Local/Cloud Run + Jaeger | **Cloud Tasks**, **AWS SQS**, **Azure Service Bus**, **K8s Jobs**, **Fargate**, **Tempo**, **Datadog** | Pluggable **`DispatchBackend`** (`adapters/dispatch.py`), **`SandboxRunner`** (`adapters/sandbox.py`), **OTLP/HTTP** (`otel.py`) |
-| **5. Tier-1 DMZ Channels** | GoToSocial (ActivityPub) + Tuwunel (Matrix) | **Mastodon / Pleroma / Akkoma** (drop-in), **Synapse / Conduit / Dendrite** (drop-in), or custom **Bluesky / Zulip / Mattermost / Discourse** | **`Tier1ChannelAdapter`** (`dmz/base.py`), `dmz/engine.py`, `GLASSREEF_DMZ_EXTRA_ADAPTERS`, `/api/dmz/{channel_id}/*` |
+| **5. Tier-1 DMZ Channels** | AegisPub (ActivityPub webhooks) + Tuwunel (Matrix) | **Mastodon / Pleroma / Akkoma** (drop-in), **Synapse / Conduit / Dendrite** (drop-in), or custom **Bluesky / Zulip / Mattermost / Discourse** | **`Tier1ChannelAdapter`** (`dmz/base.py`), `dmz/engine.py`, `GLASSREEF_DMZ_EXTRA_ADAPTERS`, `/api/dmz/{channel_id}/*` |
 
 ---
 
@@ -160,7 +160,7 @@ OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <api-key>"
 ### Plane 5: Swapping Tier-1 DMZ Social & Group-Chat Servers
 
 #### Drop-In Same-Protocol Swaps (Zero Code Changes)
-- **GoToSocial → Mastodon, Pleroma, Akkoma, Sharkey:** Point `GLASSREEF_COMMONS_URL` and `GLASSREEF_COMMONS_TOKEN` (or `GLASSREEF_COMMONS_TOKENS_JSON`) at any Mastodon-API-compatible ActivityPub server.
+- **AegisPub → Mastodon, Pleroma, Akkoma, Sharkey:** Point `GLASSREEF_COMMONS_URL` and `GLASSREEF_COMMONS_TOKEN` (or `GLASSREEF_COMMONS_TOKENS_JSON`) at any Mastodon-API-compatible ActivityPub server when not using bundled AegisPub webhooks.
 - **Tuwunel → Synapse, Dendrite, Conduit, or hosted Matrix:** Point `GLASSREEF_MATRIX_URL`, `GLASSREEF_MATRIX_TOKEN`, and `GLASSREEF_MATRIX_BOT_USER_ID` at any Matrix Client-Server v3 homeserver.
 
 #### Adding a Different Social or Group-Chat Protocol (Bluesky, Zulip, Mattermost, Discourse)

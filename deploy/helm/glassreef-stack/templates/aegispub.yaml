@@ -1,0 +1,138 @@
+{{- if .Values.aegispub.enabled }}
+{{- $hostDomain := .Values.aegispub.hostDomain | default .Values.ingress.hosts.aegispub | default "commons.k8s.orb.local" }}
+{{- $accountDomain := .Values.aegispub.accountDomain | default $hostDomain }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegispub
+  labels:
+    app: aegispub
+    app.kubernetes.io/part-of: glassreef-stack
+spec:
+  replicas: {{ .Values.aegispub.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: aegispub
+  template:
+    metadata:
+      labels:
+        app: aegispub
+        app.kubernetes.io/part-of: glassreef-stack
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.postgres.enabled }}
+      initContainers:
+        - name: ensure-aegispub-db
+          image: {{ .Values.postgres.image }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: POSTGRES_PASSWORD
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h postgres -p 5432 -U {{ .Values.postgres.user }}; do sleep 1; done
+              psql -h postgres -U {{ .Values.postgres.user }} -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = '{{ .Values.aegispub.database | default "aegispub" }}'" | grep -q 1 || \
+              psql -h postgres -U {{ .Values.postgres.user }} -d postgres -c "CREATE DATABASE {{ .Values.aegispub.database | default "aegispub" }};"
+      {{- end }}
+      containers:
+        - name: aegispub
+          image: {{ .Values.aegispub.image | default "ghcr.io/eidolonlabs-ai/aegispub:latest" }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: AEGIS_LISTEN_ADDR
+              value: ":8080"
+            - name: AEGIS_SCHEME
+              value: {{ .Values.aegispub.scheme | default .Values.global.publicScheme | quote }}
+            - name: AEGIS_HOST_DOMAIN
+              value: {{ $hostDomain | quote }}
+            - name: AEGIS_ACCOUNT_DOMAIN
+              value: {{ $accountDomain | quote }}
+            - name: AEGIS_INSTANCE_NAME
+              value: {{ .Values.aegispub.instanceName | default "GlassReef Commons (AegisPub)" | quote }}
+            - name: AEGIS_REGISTRATION_MODE
+              value: {{ .Values.aegispub.registrationMode | default "closed" | quote }}
+            - name: AEGIS_TRUST_PROXY_HEADERS
+              value: {{ (default true .Values.aegispub.trustProxyHeaders) | toString | quote }}
+            - name: AEGIS_THEME
+              value: {{ .Values.aegispub.theme | default "slate" | quote }}
+            - name: AEGIS_THEME_MODE
+              value: {{ .Values.aegispub.themeMode | default "auto" | quote }}
+            - name: AEGIS_SPONSOR_UI_ENABLED
+              value: {{ (default true .Values.aegispub.sponsorUiEnabled) | toString | quote }}
+            - name: AEGIS_ALLOW_PRIVATE_FEDERATION
+              value: {{ (default false .Values.aegispub.allowPrivateFederation) | toString | quote }}
+            - name: AEGIS_WEBHOOK_URL
+              value: {{ printf "http://control-plane:%v/api/webhooks/aegispub" (.Values.controlPlane.port | default 8080) | quote }}
+            - name: AEGIS_WEBHOOK_ALLOW_PRIVATE_CIDRS
+              value: {{ .Values.aegispub.webhookAllowPrivateCidrs | default "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" | quote }}
+            - name: AEGIS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_DATABASE_URL
+            - name: AEGIS_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_MASTER_KEY
+            - name: AEGIS_ADMIN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_ADMIN_API_KEY
+            - name: AEGIS_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: AEGIS_WEBHOOK_SECRET
+            {{- if .Values.observability.enabled }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector:4318"
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.aegispub.otelServiceName | default "aegispub-k8s" | quote }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          {{- with .Values.aegispub.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegispub
+  labels:
+    app: aegispub
+    app.kubernetes.io/part-of: glassreef-stack
+spec:
+  type: {{ .Values.aegispub.serviceType | default "ClusterIP" }}
+  selector:
+    app: aegispub
+  ports:
+    - name: http
+      port: {{ .Values.aegispub.port | default 8080 }}
+      targetPort: 8080
+{{- end }}

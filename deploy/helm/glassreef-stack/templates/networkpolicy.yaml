@@ -20,6 +20,9 @@ spec:
         - podSelector:
             matchLabels:
               app: keycloak
+        - podSelector:
+            matchLabels:
+              app: aegispub
       ports:
         - protocol: TCP
           port: 5432

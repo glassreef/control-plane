@@ -338,7 +338,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         )
 
     def is_configured(self) -> bool:
-        return bool(get_commons_base_url())
+        return bool(is_aegispub_active() or get_commons_base_url())
 
     def status_metadata(self) -> dict[str, Any]:
         active_url = (get_aegispub_base_url() if is_aegispub_active() else get_commons_base_url()) or None
@@ -408,6 +408,10 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         visibility = str(status.get("visibility") or "public")
         plain_text = strip_status_html(str(status.get("content") or ""))
         cursor_id = str(notification["id"]) if notification.get("id") else None
+        raw_atts = status.get("attachments") or status.get("media_attachments") or []
+        raw_meta: dict[str, Any] = {}
+        if isinstance(raw_atts, list) and raw_atts:
+            raw_meta["attachments"] = [a for a in raw_atts if isinstance(a, dict)]
         return InboundDmzMessage(
             channel_id=self.channel_id,
             message_id=status_id,
@@ -419,6 +423,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
             text=plain_text,
             visibility=visibility,
             cursor_id=cursor_id,
+            raw_metadata=raw_meta,
         )
 
     def should_ignore(self, msg: InboundDmzMessage) -> tuple[bool, str]:
@@ -451,6 +456,10 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
                 if created_at and (newest_ts is None or created_at > newest_ts):
                     newest_ts = created_at
                 raw_text = str(item.get("content_text") or "") or strip_status_html(str(item.get("content_html") or ""))
+                raw_atts = item.get("attachments") or []
+                raw_meta: dict[str, Any] = {}
+                if isinstance(raw_atts, list) and raw_atts:
+                    raw_meta["attachments"] = [a for a in raw_atts if isinstance(a, dict)]
                 messages.append(
                     InboundDmzMessage(
                         channel_id=self.channel_id,
@@ -463,6 +472,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
                         text=raw_text.strip(),
                         visibility=str(item.get("visibility") or "public"),
                         cursor_id=created_at or None,
+                        raw_metadata=raw_meta,
                     )
                 )
             return newest_ts, messages
@@ -510,18 +520,36 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         return f"[Commons] @{msg.sender_id}: {msg.text[:64] or 'Mention'}"
 
     def format_card_body(self, msg: InboundDmzMessage) -> str:
-        return (
+        body = (
             f"**Source:** `external_commons` (DMZ Quarantine)\n"
             f"**From:** `@{msg.sender_id}` (`bot={msg.sender_is_bot}`)\n"
             f"**Status ID:** `{msg.message_id}` (`visibility={msg.visibility}`)\n\n"
             f"> {msg.text}"
         )
+        atts = msg.raw_metadata.get("attachments")
+        if isinstance(atts, list) and atts:
+            lines = []
+            for att in atts[:8]:
+                if not isinstance(att, dict):
+                    continue
+                url = str(att.get("url") or att.get("href") or "").strip()
+                alt = str(att.get("alt_text") or att.get("name") or att.get("description") or "").strip()
+                mtype = str(att.get("media_type") or att.get("mediaType") or "media").strip()
+                if url:
+                    label = f"{mtype} — {alt}" if alt else mtype
+                    lines.append(f"- `{label}`: {url}")
+            if lines:
+                body += "\n\n**Attachments:**\n" + "\n".join(lines)
+        return body
 
     def format_fallback_reply(self, msg: InboundDmzMessage, card_id: str) -> str:
         return f"@{msg.sender_id} Thanks for reaching out! Your request has been logged for review ({card_id})."
 
     def enrich_draft_record(self, draft: dict[str, Any], msg: InboundDmzMessage) -> dict[str, Any]:
         draft["sender_acct"] = msg.sender_id
+        atts = msg.raw_metadata.get("attachments")
+        if isinstance(atts, list) and atts:
+            draft["attachments"] = atts
         return draft
 
     def draft_system_prompt(self, draft: dict[str, Any]) -> str:

@@ -14,7 +14,7 @@ flowchart LR
         Web["Web PWA (:4173)<br/>reef.yourdomain.com"]
         API["Control Plane API (:8080)<br/>api.yourdomain.com"]
         Auth["Keycloak OIDC (:8081)<br/>auth.yourdomain.com"]
-        DMZ["Optional DMZ Sidecars<br/>GoToSocial (:8088) · Tuwunel (:8448)"]
+        DMZ["Optional DMZ Sidecars<br/>AegisPub (:8088) · Tuwunel (:8448)"]
     end
 
     subgraph Private["STRICTLY PRIVATE · Internal Network Only (NEVER Expose)"]
@@ -41,7 +41,7 @@ Never expose your entire container stack to the internet. Only 3 endpoints are n
 | **GlassReef Web UI** | `4173` | **Yes** | `https://reef.yourdomain.com` | Serves the React PWA & authenticating relay |
 | **Control Plane API** | `8080` | **Yes** | `https://api.yourdomain.com` | FastAPI + WebSockets + OAuth callbacks + signed webhooks |
 | **Keycloak OIDC** | `8081` | **Yes** *(if using bundled Keycloak)* | `https://auth.yourdomain.com` | Browser PKCE SSO login & token issuer. Not needed if using Entra/Okta. |
-| **Reef Commons (GoToSocial)** | `8088` | **Optional (DMZ)** | `https://commons.yourdomain.com` | Only if enabling `--profile commons` for public ActivityPub handles |
+| **Reef Commons (AegisPub)** | `8088` | **Optional (DMZ)** | `https://commons.yourdomain.com` | Only if enabling `--profile commons` for public ActivityPub handles |
 | **Matrix Commons (Tuwunel)** | `8448` | **Optional (DMZ)** | `https://matrix.yourdomain.com` | Only if enabling `--profile matrix` for federated Matrix group rooms |
 | **AgentGateway** | `8082` | *Optional* | `https://gw.yourdomain.com` | Only if external MCP/A2A clients connect directly to your gateway |
 | **PostgreSQL 16** | `5432` | **NEVER** | *(internal only)* | Keep strictly on Docker/K8s internal network |
@@ -82,7 +82,7 @@ ingress:
     service: http://127.0.0.1:8080
   - hostname: auth.yourdomain.com
     service: http://127.0.0.1:8081
-  # Optional: Reef Commons (GoToSocial) & Matrix Commons (Tuwunel)
+  # Optional: Reef Commons (AegisPub) & Matrix Commons (Tuwunel)
   - hostname: commons.yourdomain.com
     service: http://127.0.0.1:8088
   - hostname: matrix.yourdomain.com
