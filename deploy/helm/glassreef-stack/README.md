@@ -52,6 +52,7 @@ KC_BOOTSTRAP_ADMIN_PASSWORD=reef-k8s-admin \
 
 ## Container Images Used
 - **GlassReef-published (`ghcr.io/glassreef/*`):** `control-plane`, `web` (multi-arch `linux/amd64`, `linux/arm64`)
+- **Optional Tier-1 DMZ sidecars (`ghcr.io/eidolonlabs-ai/*`):** `aegispub:0.2.1` (`aegispub.enabled`, ActivityPub DMZ) and `matrix-e2ee:0.1.0` (`matrixE2ee.enabled`, pure-Go Postgres Matrix Olm/Megolm E2EE sidecar; release updates by tagging `vX.Y.Z` in `eidolonlabs-ai/aegispub` or `eidolonlabs-ai/matrix-e2ee` and bumping `values.yaml` + `deploy/compose/docker-compose.yml`)
 - **Pinned official upstream OSS:** `quay.io/keycloak/keycloak:26.8.4` (realm imported via ConfigMap), `ghcr.io/agentgateway/agentgateway` (digest-pinned, config via ConfigMap), `pgvector/pgvector:pg16`, `rustfs/rustfs` (digest-pinned), `otel/opentelemetry-collector-contrib:0.114.0`, `jaegertracing/all-in-one:1.62.0`
 
 ## Deploy on Enterprise Cloud K8s (Managed Postgres / IdP / S3 / OTel)
