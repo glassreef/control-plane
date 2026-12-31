@@ -1048,6 +1048,15 @@ async def api_aegispub_webhook(request: Request):
                 },
             }
             res = ingest_commons_notification(tenant_id, notif, target_profile=target_profile)
+            from dmz.adapters.activitypub import ActivityPubAdapter
+            from dmz.engine import maybe_auto_reply_dmz_draft
+
+            await maybe_auto_reply_dmz_draft(
+                ActivityPubAdapter(),
+                tenant_id,
+                profile=target_profile,
+                ingest_res=res,
+            )
             record_audit_event(
                 tenant_id=tenant_id,
                 actor_type="system",

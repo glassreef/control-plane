@@ -494,6 +494,8 @@ async def api_dmz_update_identity(profile: str, request: Request):
             public_persona=body.get("public_persona") if "public_persona" in body else None,
             public_bio=body.get("public_bio") if "public_bio" in body else None,
             enabled=body.get("enabled") if "enabled" in body else None,
+            reply_mode=body.get("reply_mode") if "reply_mode" in body else None,
+            matrix_reply_mode=body.get("matrix_reply_mode") if "matrix_reply_mode" in body else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

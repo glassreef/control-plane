@@ -12,6 +12,8 @@ from dmz.base import (
     Tier1ChannelAdapter,
 )
 from dmz.engine import (
+    VALID_DMZ_REPLY_MODES,
+    VALID_MATRIX_REPLY_MODES,
     CommonsFlagInvariantError,
     approve_dmz_draft,
     assert_distribution_transition_authorized,
@@ -21,9 +23,13 @@ from dmz.engine import (
     generate_dmz_agent_draft,
     get_dmz_channel_status,
     get_federation_mode,
+    get_matrix_reply_mode,
+    get_profile_reply_mode,
     get_reply_mode,
     ingest_dmz_message,
+    is_dmz_profile_enabled,
     is_domain_allowed,
+    maybe_auto_reply_dmz_draft,
     reject_dmz_draft,
     reset_dmz_guard_state,
     send_dmz_message,
@@ -38,6 +44,8 @@ from dmz.registry import (
 )
 
 __all__ = [
+    "VALID_DMZ_REPLY_MODES",
+    "VALID_MATRIX_REPLY_MODES",
     "CommonsFlagInvariantError",
     "DmzChannelCapabilities",
     "InboundDmzMessage",
@@ -52,11 +60,15 @@ __all__ = [
     "get_dmz_adapter",
     "get_dmz_channel_status",
     "get_federation_mode",
+    "get_matrix_reply_mode",
+    "get_profile_reply_mode",
     "get_reply_mode",
     "ingest_dmz_message",
+    "is_dmz_profile_enabled",
     "is_domain_allowed",
     "list_dmz_adapters",
     "load_extra_dmz_adapters",
+    "maybe_auto_reply_dmz_draft",
     "register_dmz_adapter",
     "reject_dmz_draft",
     "reset_dmz_guard_state",

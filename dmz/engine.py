@@ -43,9 +43,15 @@ _THREAD_BOT_HOPS: dict[str, int] = {}
 # Policy & Guardrail Helpers
 # ---------------------------------------------------------------------------
 
+VALID_DMZ_REPLY_MODES = frozenset({"draft_for_approval", "auto_reply_sandbox"})
+VALID_MATRIX_REPLY_MODES = VALID_DMZ_REPLY_MODES
+
+
 def get_reply_mode() -> str:
-    """Return active Tier-1 reply mode (fails closed to `draft_for_approval`)."""
+    """Return active global Tier-1 reply mode (fails closed to `draft_for_approval`)."""
     mode = (os.getenv("GLASSREEF_COMMONS_REPLY_MODE") or "draft_for_approval").strip().lower()
+    if mode == "auto_reply_sandbox":
+        return "auto_reply_sandbox"
     if mode == "auto_public_readonly":
         logger.warning(
             "GLASSREEF_COMMONS_REPLY_MODE=auto_public_readonly is reserved/unimplemented in v0.3.x; "
@@ -53,6 +59,40 @@ def get_reply_mode() -> str:
         )
         return "draft_for_approval"
     return "draft_for_approval"
+
+
+def get_profile_reply_mode(
+    state: dict[str, Any] | None = None,
+    profile: str | None = None,
+    *,
+    channel_id: str = "commons",
+) -> str:
+    """Return effective reply mode for `profile` on `channel_id` (`draft_for_approval` or `auto_reply_sandbox`)."""
+    field = "matrix_reply_mode" if channel_id == "matrix" else "reply_mode"
+    if isinstance(state, dict) and profile:
+        identities = state.get("dmz_identities") or {}
+        rec = identities.get(profile) or identities.get(profile.strip().lower()) or {}
+        per_profile = str(rec.get(field) or "").strip().lower()
+        if per_profile in VALID_DMZ_REPLY_MODES:
+            return per_profile
+    if channel_id == "matrix":
+        env_mode = (os.getenv("GLASSREEF_MATRIX_REPLY_MODE") or "draft_for_approval").strip().lower()
+        return env_mode if env_mode in VALID_DMZ_REPLY_MODES else "draft_for_approval"
+    return get_reply_mode()
+
+
+def get_matrix_reply_mode(state: dict[str, Any] | None = None, profile: str | None = None) -> str:
+    """Return effective Matrix reply mode for `profile` (`draft_for_approval` or `auto_reply_sandbox`)."""
+    return get_profile_reply_mode(state, profile, channel_id="matrix")
+
+
+def is_dmz_profile_enabled(state: dict[str, Any] | None, profile: str | None) -> bool:
+    """Return False only if the operator explicitly paused this profile's DMZ presence."""
+    if not isinstance(state, dict) or not profile:
+        return True
+    identities = state.get("dmz_identities") or {}
+    rec = identities.get(profile) or identities.get(profile.strip().lower()) or {}
+    return rec.get("enabled", True) is not False
 
 
 def get_federation_mode() -> str:
@@ -637,6 +677,9 @@ def get_dmz_channel_status(adapter: Tier1ChannelAdapter, tenant_id: str) -> dict
     }
     if adapter.channel_id == "matrix":
         res["pending_invites"] = list(channel_state.get("pending_invites") or [])
+        res["reply_mode"] = get_matrix_reply_mode(state, "chief_of_staff")
+    elif adapter.channel_id == "commons":
+        res["reply_mode"] = get_profile_reply_mode(state, "chief_of_staff", channel_id="commons")
     return res
 
 
@@ -692,6 +735,7 @@ async def sync_dmz_channel(
     access_token: str | None = None,
     limit: int = 20,
     gate_decider: Callable[..., Awaitable[tuple[str, str]]] | None = None,
+    llm_caller: Callable[..., Awaitable[str]] | None = None,
 ) -> dict[str, Any]:
     """Poll outbound from a Tier-1 DMZ adapter and quarantine all inbound messages."""
     targets = adapter.resolve_sync_targets(profile=profile, override_token=access_token)
@@ -825,7 +869,22 @@ async def sync_dmz_channel(
                 else:
                     store.save(st_hist, tenant_id=tenant_id)
 
-            all_results.append(ingest_dmz_message(adapter, tenant_id, msg))
+            ingest_res = ingest_dmz_message(adapter, tenant_id, msg)
+            if (
+                adapter.channel_id in {"matrix", "commons"}
+                and ingest_res.get("action") == adapter.ingest_action_name
+                and isinstance(ingest_res.get("draft"), dict)
+                and ingest_res["draft"].get("id")
+            ):
+                await maybe_auto_reply_dmz_draft(
+                    adapter,
+                    tenant_id,
+                    profile=prof,
+                    ingest_res=ingest_res,
+                    access_token=tok,
+                    llm_caller=llm_caller,
+                )
+            all_results.append(ingest_res)
         if next_cursor:
             last_cursor = next_cursor
             st2 = store.load(tenant_id=tenant_id)
@@ -842,6 +901,65 @@ async def sync_dmz_channel(
         "next_cursor": last_cursor,
         "results": all_results,
     }
+
+
+async def maybe_auto_reply_dmz_draft(
+    adapter: Tier1ChannelAdapter,
+    tenant_id: str,
+    *,
+    profile: str,
+    ingest_res: dict[str, Any],
+    access_token: str | None = None,
+    llm_caller: Callable[..., Awaitable[str]] | None = None,
+) -> bool:
+    """If `profile` has `auto_reply_sandbox` enabled on `adapter.channel_id`, auto-draft and post.
+
+    Mutates `ingest_res` in place on success (`action="auto_replied"`) or records `auto_reply_error`
+    while keeping the draft in `pending_approval` on failure. Returns True if auto-replied.
+    """
+    draft_obj = ingest_res.get("draft")
+    if not isinstance(draft_obj, dict) or not draft_obj.get("id"):
+        return False
+    if ingest_res.get("action") != adapter.ingest_action_name:
+        return False
+
+    draft_id = str(draft_obj["id"])
+    st_mode = store.load(tenant_id=tenant_id)
+    if not is_dmz_profile_enabled(st_mode, profile):
+        return False
+    if get_profile_reply_mode(st_mode, profile, channel_id=adapter.channel_id) != "auto_reply_sandbox":
+        return False
+
+    actor_id = f"{adapter.channel_id}-auto-reply"
+    try:
+        await generate_dmz_agent_draft(
+            adapter,
+            tenant_id,
+            draft_id,
+            actor_id=actor_id,
+            llm_caller=llm_caller,
+        )
+        posted_draft, posted_meta = await approve_dmz_draft(
+            adapter,
+            tenant_id,
+            draft_id,
+            actor_id=actor_id,
+            access_token=access_token,
+        )
+        ingest_res["action"] = "auto_replied"
+        ingest_res["draft"] = posted_draft
+        ingest_res["posted"] = posted_meta
+        return True
+    except Exception as exc:
+        logger.warning(
+            "%s auto-reply failed for draft %s (profile=%s); kept pending_approval: %s",
+            adapter.channel_id,
+            draft_id,
+            profile,
+            exc,
+        )
+        ingest_res["auto_reply_error"] = str(exc)
+        return False
 
 
 # ---------------------------------------------------------------------------

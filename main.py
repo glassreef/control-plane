@@ -418,6 +418,53 @@ def validate_startup_secrets() -> None:
         )
 
 
+_MATRIX_POLL_LOCK = asyncio.Lock()
+
+
+async def _poll_matrix_once() -> None:
+    """Poll Matrix rooms across all tenants (like ai-companions' background poll loop)."""
+    if _MATRIX_POLL_LOCK.locked():
+        return
+    async with _MATRIX_POLL_LOCK:
+        from dmz.adapters.matrix import MatrixAdapter
+        from dmz.engine import sync_dmz_channel
+        from routers.deps import broadcast_tenant_ws_event
+        from state_store import _ACTIVE_TENANT_CTX
+
+        adapter = MatrixAdapter()
+        if not adapter.is_configured() or not adapter.resolve_sync_targets():
+            return
+
+        tenant_ids = list_all_tenant_ids_pg() if is_postgres_enabled() else [get_active_tenant_id()]
+        for tid in tenant_ids:
+            tok = set_active_tenant_id(tid)
+            try:
+                res = await sync_dmz_channel(adapter, tid)
+                fetched = int(res.get("fetched") or 0)
+                invites = int(res.get("invites_discovered") or 0)
+                if fetched > 0 or invites > 0:
+                    logger.info(
+                        "Matrix poll tenant=%s fetched=%d invites=%d results=%d",
+                        tid,
+                        fetched,
+                        invites,
+                        len(res.get("results") or []),
+                    )
+                    await broadcast_tenant_ws_event(
+                        tid,
+                        "dmz.updated",
+                        {
+                            "channel": "matrix",
+                            "fetched": fetched,
+                            "invites_discovered": invites,
+                        },
+                    )
+            except Exception as exc:
+                logger.warning("Matrix background poll failed for tenant %s: %s", tid, exc)
+            finally:
+                _ACTIVE_TENANT_CTX.reset(tok)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_startup_secrets()
@@ -426,13 +473,40 @@ async def lifespan(_: FastAPI):
         init_db()
         seed_initial_memories(os.getenv("GLASSREEF_DEFAULT_TENANT_ID", "reef-default"))
     store.load()
-    async with contextlib.AsyncExitStack() as stack:
-        await stack.enter_async_context(kanban_mcp.session_manager.run())
-        await stack.enter_async_context(ops_mcp.session_manager.run())
-        await stack.enter_async_context(skills_mcp.session_manager.run())
-        await stack.enter_async_context(cron_mcp.session_manager.run())
-        await stack.enter_async_context(profiles_mcp.session_manager.run())
-        yield
+    poll_task: asyncio.Task[None] | None = None
+    try:
+        poll_interval = int(os.getenv("GLASSREEF_MATRIX_POLL_INTERVAL_SECONDS", "15"))
+    except ValueError:
+        poll_interval = 15
+    if poll_interval > 0 and not os.getenv("PYTEST_CURRENT_TEST"):
+        from dmz.adapters.matrix import MatrixAdapter
+
+        _mx = MatrixAdapter()
+        if _mx.is_configured() and _mx.resolve_sync_targets():
+            async def _matrix_poll_loop() -> None:
+                await asyncio.sleep(3)
+                while True:
+                    try:
+                        await _poll_matrix_once()
+                    except Exception as exc:
+                        logger.warning("Matrix poll loop error: %s", exc)
+                    await asyncio.sleep(poll_interval)
+
+            poll_task = asyncio.create_task(_matrix_poll_loop())
+            logger.info("Started background Matrix poll loop (interval=%ds)", poll_interval)
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            await stack.enter_async_context(kanban_mcp.session_manager.run())
+            await stack.enter_async_context(ops_mcp.session_manager.run())
+            await stack.enter_async_context(skills_mcp.session_manager.run())
+            await stack.enter_async_context(cron_mcp.session_manager.run())
+            await stack.enter_async_context(profiles_mcp.session_manager.run())
+            yield
+    finally:
+        if poll_task is not None:
+            poll_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await poll_task
 
 
 def _normalize_origin(raw: str) -> str:

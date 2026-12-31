@@ -442,3 +442,72 @@ async def test_pending_invites_surfaced_and_cleared_on_dmz_join(monkeypatch):
     history = raw_st["matrix"]["room_history"]["!newroom:matrix.org"]
     assert len(history) == 1
     assert history[0]["text"] == "Pre-join context message"
+
+
+@pytest.mark.asyncio
+async def test_matrix_auto_reply_sandbox_drafts_and_posts_automatically(monkeypatch):
+    """When matrix_reply_mode='auto_reply_sandbox', sync_dmz_channel drafts & sends automatically."""
+    monkeypatch.setenv("GLASSREEF_MATRIX_TOKEN", "syt_chief")
+    monkeypatch.setenv("GLASSREEF_MATRIX_BOT_USER_ID", "@chief_of_staff:matrix.glassreef.net")
+    monkeypatch.setenv("GLASSREEF_MATRIX_REPLY_MODE", "draft_for_approval")
+
+    from dmz.management import update_dmz_identity
+
+    update_dmz_identity("reef-default", "chief_of_staff", matrix_reply_mode="auto_reply_sandbox")
+
+    adapter = matrix_adapter.MatrixAdapter()
+    msg = _room_msg(
+        body="@chief_of_staff hi there!",
+        event_id="$ev_auto_1",
+        bot_user_id="@chief_of_staff:matrix.glassreef.net",
+    )
+
+    async def fake_poll(*, profile, access_token, cursor=None, limit=20):
+        return "batch_auto_1", [msg], []
+
+    sent_payloads: list[dict] = []
+
+    async def fake_send(outbound, *, access_token):
+        sent_payloads.append({"room_id": outbound.room_id, "text": outbound.text, "token": access_token})
+        return {"event_id": "$ev_reply_auto_1", "room_id": outbound.room_id}
+
+    async def fake_llm(*, system_prompt, user_prompt, model):
+        return "Hello from GlassReef Chief of Staff!"
+
+    monkeypatch.setattr(adapter, "poll_inbound_with_invites", fake_poll)
+    monkeypatch.setattr(adapter, "send_message", fake_send)
+
+    res = await dmz_engine.sync_dmz_channel(adapter, "reef-default", llm_caller=fake_llm)
+    assert res["fetched"] == 1
+    assert len(res["results"]) == 1
+    assert res["results"][0]["action"] == "auto_replied"
+    assert res["results"][0]["draft"]["status"] == "posted"
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["text"] == "Hello from GlassReef Chief of Staff!"
+    assert sent_payloads[0]["token"] == "syt_chief"
+
+
+def test_dmz_identity_patch_updates_matrix_reply_mode(monkeypatch):
+    """PATCH /api/dmz/identities/{profile} validates and persists matrix_reply_mode."""
+    import main as cp_main
+    from fastapi.testclient import TestClient
+
+    client = TestClient(cp_main.app)
+    bad = client.patch(
+        "/api/dmz/identities/chief_of_staff",
+        json={"matrix_reply_mode": "invalid_mode"},
+    )
+    assert bad.status_code == 400
+
+    ok = client.patch(
+        "/api/dmz/identities/chief_of_staff",
+        json={"reply_mode": "auto_reply_sandbox", "matrix_reply_mode": "auto_reply_sandbox"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["identity"]["reply_mode"] == "auto_reply_sandbox"
+    assert ok.json()["identity"]["matrix_reply_mode"] == "auto_reply_sandbox"
+
+    listed = client.get("/api/dmz/identities").json()["identities"]
+    chief = next(i for i in listed if i["profile"] == "chief_of_staff")
+    assert chief["reply_mode"] == "auto_reply_sandbox"
+    assert chief["matrix_reply_mode"] == "auto_reply_sandbox"

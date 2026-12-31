@@ -512,7 +512,9 @@ async def compose_dmz_draft(
 # ---------------------------------------------------------------------------
 
 def list_dmz_identities(adapters: list[Tier1ChannelAdapter], tenant_id: str) -> list[dict[str, Any]]:
-    from dmz.engine import get_reply_mode
+    from dmz.adapters.activitypub import get_commons_profile_tokens
+    from dmz.adapters.matrix import get_matrix_profile_user_ids
+    from dmz.engine import get_matrix_reply_mode, get_profile_reply_mode
 
     state = store.load(tenant_id=tenant_id)
     stored = state.get("dmz_identities") or {}
@@ -521,16 +523,16 @@ def list_dmz_identities(adapters: list[Tier1ChannelAdapter], tenant_id: str) -> 
     commons_host = (os.getenv("GLASSREEF_COMMONS_HOST") or "commons.glassreef.net").strip()
     matrix_host = (os.getenv("GLASSREEF_MATRIX_HOST") or "matrix.glassreef.net").strip()
 
-    # Collect known profile slugs from tenant state + defaults
+    # Collect known profile slugs from tenant state + configured Commons/Matrix/DMZ identities
+    matrix_uids = get_matrix_profile_user_ids()
+    commons_tokens = get_commons_profile_tokens()
     slugs: list[str] = list(profiles_map.keys())
     if not slugs:
         slugs = ["chief_of_staff", "research", "architect"]
-
-    from dmz.adapters.matrix import get_matrix_profile_user_ids
-
-    matrix_uids = get_matrix_profile_user_ids()
+    for extra_slug in (*commons_tokens.keys(), *matrix_uids.keys(), *stored.keys()):
+        if extra_slug and extra_slug not in slugs:
+            slugs.append(extra_slug)
     result: list[dict[str, Any]] = []
-    reply_mode = get_reply_mode()
     for slug in slugs:
         prof = profiles_map.get(slug) or {}
         saved = stored.get(slug) or {}
@@ -547,7 +549,8 @@ def list_dmz_identities(adapters: list[Tier1ChannelAdapter], tenant_id: str) -> 
                 "public_persona": str(saved.get("public_persona") or prof.get("description") or ""),
                 "public_bio": str(saved.get("public_bio") or ""),
                 "enabled": saved.get("enabled", True) is not False,
-                "reply_mode": reply_mode,
+                "reply_mode": get_profile_reply_mode(state, slug, channel_id="commons"),
+                "matrix_reply_mode": get_matrix_reply_mode(state, slug),
                 "updated_at": saved.get("updated_at"),
             }
         )
@@ -562,10 +565,26 @@ def update_dmz_identity(
     public_persona: str | None = None,
     public_bio: str | None = None,
     enabled: bool | None = None,
+    reply_mode: str | None = None,
+    matrix_reply_mode: str | None = None,
 ) -> dict[str, Any]:
+    from dmz.engine import VALID_DMZ_REPLY_MODES
+
     clean_profile = (profile or "").strip()
     if not clean_profile:
         raise ValueError("profile is required.")
+    if reply_mode is not None:
+        clean_reply_mode = str(reply_mode).strip().lower()
+        if clean_reply_mode not in VALID_DMZ_REPLY_MODES:
+            raise ValueError(f"Unsupported reply_mode: {reply_mode}")
+    else:
+        clean_reply_mode = None
+    if matrix_reply_mode is not None:
+        clean_mx_mode = str(matrix_reply_mode).strip().lower()
+        if clean_mx_mode not in VALID_DMZ_REPLY_MODES:
+            raise ValueError(f"Unsupported matrix_reply_mode: {matrix_reply_mode}")
+    else:
+        clean_mx_mode = None
     state = store.load(tenant_id=tenant_id)
     identities = state.setdefault("dmz_identities", {})
     rec = identities.setdefault(clean_profile, {})
@@ -575,6 +594,10 @@ def update_dmz_identity(
         rec["public_bio"] = str(public_bio).strip()[:500]
     if enabled is not None:
         rec["enabled"] = bool(enabled)
+    if clean_reply_mode is not None:
+        rec["reply_mode"] = clean_reply_mode
+    if clean_mx_mode is not None:
+        rec["matrix_reply_mode"] = clean_mx_mode
     rec["updated_at"] = _now_iso()
     store.save(state, tenant_id=tenant_id)
 
@@ -585,6 +608,10 @@ def update_dmz_identity(
         event_type="dmz.identity.updated",
         target=clean_profile,
         decision="allow",
-        metadata={"enabled": rec.get("enabled", True)},
+        metadata={
+            "enabled": rec.get("enabled", True),
+            "reply_mode": rec.get("reply_mode"),
+            "matrix_reply_mode": rec.get("matrix_reply_mode"),
+        },
     )
     return {"profile": clean_profile, **rec}
