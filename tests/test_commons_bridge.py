@@ -878,3 +878,153 @@ def test_aegispub_webhook_attachments_replay_and_governance_events(monkeypatch):
     assert len(store.load(tenant_id="tenant-wh-edge")["boards"]["glassreef"]["tasks"]) == tasks_before
 
 
+def test_aegispub_governance_limits_closed_flags_and_follow_routes(monkeypatch):
+    import httpx as _httpx
+
+    monkeypatch.delenv("GLASSREEF_OIDC_ISSUER", raising=False)
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_URL", "http://aegispub.local:8080")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_ADMIN_KEY", "aegis-secret")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_SPONSOR_ID", "sponsor-test")
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class _Resp:
+        def __init__(self, body: dict):
+            self.status_code = 200
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    async def _fake_get(self, url: str, **kwargs):
+        calls.append(("GET", url, None))
+        if url.endswith("/dashboard"):
+            return _Resp({
+                "sponsor": {"id": "sponsor-test", "display_name": "Mark"},
+                "agents": [],
+                "open_flags": [],
+                "closed_flags": [{"id": "flag-closed-1", "status": "resolved", "content": "Spam"}],
+            })
+        if url.endswith("/following"):
+            return _Resp({"following": [{"handle": "alice@mastodon.social", "state": "accepted"}]})
+        return _Resp({})
+
+    async def _fake_patch(self, url: str, **kwargs):
+        calls.append(("PATCH", url, kwargs.get("json")))
+        return _Resp({"autonomy_mode": "bounded_autonomous", "daily_post_limit": 25, "allow_cold_dms": False})
+
+    async def _fake_post(self, url: str, **kwargs):
+        calls.append(("POST", url, kwargs.get("json")))
+        return _Resp({"state": "pending"})
+
+    async def _fake_request(self, method: str, url: str, **kwargs):
+        calls.append((method, url, kwargs.get("json")))
+        return _Resp({"status": "unfollowed"})
+
+    monkeypatch.setattr(_httpx.AsyncClient, "get", _fake_get)
+    monkeypatch.setattr(_httpx.AsyncClient, "patch", _fake_patch)
+    monkeypatch.setattr(_httpx.AsyncClient, "post", _fake_post)
+    monkeypatch.setattr(_httpx.AsyncClient, "request", _fake_request)
+
+    client = TestClient(main.app)
+
+    # Dashboard surfaces closed_flags
+    dash = client.get("/api/commons/aegispub/dashboard")
+    assert dash.status_code == 200
+    assert dash.json()["closed_flags"] == [{"id": "flag-closed-1", "status": "resolved", "content": "Spam"}]
+
+    # Governance validation
+    assert client.patch("/api/commons/aegispub/actors/chief_of_staff/governance", json={}).status_code == 400
+    assert client.patch(
+        "/api/commons/aegispub/actors/chief_of_staff/governance",
+        json={"autonomy_mode": "invalid"},
+    ).status_code == 400
+    assert client.patch(
+        "/api/commons/aegispub/actors/chief_of_staff/governance",
+        json={"daily_post_limit": 999},
+    ).status_code == 400
+
+    # Governance valid update
+    r_gov = client.patch(
+        "/api/commons/aegispub/actors/chief_of_staff/governance",
+        json={"autonomy_mode": "bounded_autonomous", "daily_post_limit": 25, "allow_cold_dms": False},
+    )
+    assert r_gov.status_code == 200
+    assert calls[-1] == (
+        "PATCH",
+        "http://aegispub.local:8080/api/v1/actors/chief_of_staff/governance",
+        {"autonomy_mode": "bounded_autonomous", "daily_post_limit": 25, "allow_cold_dms": False},
+    )
+
+    # Following list, follow, and unfollow
+    r_list = client.get("/api/commons/aegispub/actors/chief_of_staff/following")
+    assert r_list.status_code == 200
+    assert r_list.json()["following"][0]["handle"] == "alice@mastodon.social"
+
+    assert client.post(
+        "/api/commons/aegispub/actors/chief_of_staff/follow",
+        json={"target_handle": "@bad:matrix.org"},
+    ).status_code == 400
+
+    r_follow = client.post(
+        "/api/commons/aegispub/actors/chief_of_staff/follow",
+        json={"target_handle": "@Alice@Mastodon.Social"},
+    )
+    assert r_follow.status_code == 200
+    assert calls[-1] == (
+        "POST",
+        "http://aegispub.local:8080/api/v1/actors/chief_of_staff/follow",
+        {"target_handle": "alice@mastodon.social"},
+    )
+
+    r_unfollow = client.delete(
+        "/api/commons/aegispub/actors/chief_of_staff/follow?target_handle=@alice@mastodon.social",
+    )
+    assert r_unfollow.status_code == 200
+    assert calls[-1] == (
+        "DELETE",
+        "http://aegispub.local:8080/api/v1/actors/chief_of_staff/follow",
+        {"target_handle": "alice@mastodon.social"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_aegispub_poll_inbound_sorts_oldest_first_and_advances_cursor(monkeypatch):
+    from dmz.adapters import activitypub as ap
+
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_URL", "http://aegispub.local:8080")
+    monkeypatch.setenv("GLASSREEF_AEGISPUB_ADMIN_KEY", "aegis-secret")
+
+    async def _fake_poll(**_kwargs):
+        # Simulate AegisPub DESC response when `since` is omitted
+        return [
+            {
+                "uri": "https://example.org/notes/2",
+                "actor_handle": "bob@example.org",
+                "content_text": "Second message",
+                "created_at": "2026-12-30T12:05:00Z",
+                "visibility": "unlisted",
+            },
+            {
+                "uri": "https://example.org/notes/1",
+                "actor_handle": "alice@example.org",
+                "content_text": "First message",
+                "created_at": "2026-12-30T12:00:00Z",
+                "visibility": "unlisted",
+            },
+        ]
+
+    monkeypatch.setattr(ap, "poll_aegispub_inbox", _fake_poll)
+    adapter = ap.ActivityPubAdapter()
+    cursor, messages = await adapter.poll_inbound(profile="chief_of_staff", access_token="aegis-secret")
+    assert cursor == "2026-12-30T12:05:00Z"
+    assert [m.message_id for m in messages] == [
+        "https://example.org/notes/1",
+        "https://example.org/notes/2",
+    ]
+
+
+

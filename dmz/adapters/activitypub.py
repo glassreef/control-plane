@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import html
 import json
 import os
@@ -446,35 +447,55 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
                 since=cursor,
                 limit=limit,
             )
-            messages: list[InboundDmzMessage] = []
-            newest_ts: str | None = None
-            for item in items:
+            # AegisPub returns ORDER BY created_at DESC when `since` is omitted and ASC when `since` is set.
+            # Always sort oldest-first for deterministic conversation replay and advance cursor to the MAX timestamp.
+            parsed_rows: list[tuple[datetime | None, int, str, InboundDmzMessage]] = []
+            for idx, item in enumerate(items):
                 actor_uri = str(item.get("actor_uri") or "")
                 sender_acct = str(item.get("actor_handle") or "").strip().lstrip("@") or _actor_uri_to_acct(actor_uri)
                 note_uri = str(item.get("uri") or item.get("id") or secrets.token_hex(4))
                 created_at = str(item.get("created_at") or "")
-                if created_at and (newest_ts is None or created_at > newest_ts):
-                    newest_ts = created_at
+                parsed_dt: datetime | None = None
+                if created_at:
+                    try:
+                        parsed_dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                        if parsed_dt.tzinfo is None:
+                            parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        parsed_dt = None
                 raw_text = str(item.get("content_text") or "") or strip_status_html(str(item.get("content_html") or ""))
                 raw_atts = item.get("attachments") or []
                 raw_meta: dict[str, Any] = {}
                 if isinstance(raw_atts, list) and raw_atts:
                     raw_meta["attachments"] = [a for a in raw_atts if isinstance(a, dict)]
-                messages.append(
-                    InboundDmzMessage(
-                        channel_id=self.channel_id,
-                        message_id=note_uri,
-                        sender_id=sender_acct,
-                        sender_domain=extract_actor_domain(sender_acct),
-                        sender_is_bot=bool(item.get("sender_is_bot", False)),
-                        target_profile=profile,
-                        thread_key=str(item.get("in_reply_to_uri") or note_uri),
-                        text=raw_text.strip(),
-                        visibility=str(item.get("visibility") or "public"),
-                        cursor_id=created_at or None,
-                        raw_metadata=raw_meta,
-                    )
+                msg = InboundDmzMessage(
+                    channel_id=self.channel_id,
+                    message_id=note_uri,
+                    sender_id=sender_acct,
+                    sender_domain=extract_actor_domain(sender_acct),
+                    sender_is_bot=bool(item.get("sender_is_bot", False)),
+                    target_profile=profile,
+                    thread_key=str(item.get("in_reply_to_uri") or note_uri),
+                    text=raw_text.strip(),
+                    visibility=str(item.get("visibility") or "public"),
+                    cursor_id=created_at or None,
+                    raw_metadata=raw_meta,
                 )
+                parsed_rows.append((parsed_dt, idx, created_at, msg))
+
+            epoch = datetime.min.replace(tzinfo=timezone.utc)
+            parsed_rows.sort(key=lambda row: (row[0] or epoch, row[1]))
+            messages: list[InboundDmzMessage] = [row[3] for row in parsed_rows]
+            newest_ts: str | None = None
+            newest_dt: datetime | None = None
+            for dt, _, raw_ts, _ in parsed_rows:
+                if not raw_ts:
+                    continue
+                if dt is not None and (newest_dt is None or dt >= newest_dt):
+                    newest_dt = dt
+                    newest_ts = raw_ts
+                elif newest_ts is None:
+                    newest_ts = raw_ts
             return newest_ts, messages
 
         base_url = get_commons_base_url()

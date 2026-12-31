@@ -513,6 +513,7 @@ async def api_aegispub_sponsor_dashboard(request: Request):
             "agents": [],
             "pending_drafts": [],
             "open_flags": [],
+            "closed_flags": [],
             "recent_audit_events": [],
         }
     try:
@@ -540,6 +541,7 @@ async def api_aegispub_sponsor_dashboard(request: Request):
         "agents": data.get("agents") or [],
         "pending_drafts": data.get("pending_drafts") or [],
         "open_flags": data.get("open_flags") or [],
+        "closed_flags": data.get("closed_flags") or [],
         "recent_audit_events": data.get("recent_audit_events") or [],
     }
 
@@ -681,6 +683,252 @@ async def api_aegispub_update_theme(request: Request):
         metadata={"theme": theme, "mode": mode},
     )
     return {"ok": True, "theme": data.get("preset") or data.get("theme") or theme, "mode": data.get("mode") or mode}
+
+
+@router.patch("/api/commons/aegispub/actors/{handle}/governance")
+async def api_aegispub_update_actor_governance(handle: str, request: Request):
+    """Update AegisPub sponsor governance limits & autonomy mode for an agent."""
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    clean_handle = handle.strip().lstrip("@").split("@")[0].lower()
+    if not clean_handle or "/" in clean_handle or ".." in clean_handle:
+        raise HTTPException(status_code=400, detail="Invalid actor handle.")
+    try:
+        raw = await request.json() if await request.body() else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.") from None
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON object.")
+
+    patch_payload: dict[str, Any] = {}
+    if "autonomy_mode" in raw:
+        mode = str(raw["autonomy_mode"] or "").strip()
+        if mode not in ("supervised", "bounded_autonomous", "trusted_autonomous"):
+            raise HTTPException(status_code=400, detail="Invalid autonomy_mode.")
+        patch_payload["autonomy_mode"] = mode
+
+    int_bounds = {
+        "daily_post_limit": (0, 200),
+        "hourly_dm_limit": (0, 100),
+        "max_bot_hops": (0, 10),
+        "max_unanswered_outbound": (0, 20),
+        "max_note_length": (100, 5000),
+    }
+    for key, (lo, hi) in int_bounds.items():
+        if key in raw:
+            if isinstance(raw[key], bool) or not isinstance(raw[key], int):
+                raise HTTPException(status_code=400, detail=f"{key} must be an integer.")
+            if raw[key] < lo or raw[key] > hi:
+                raise HTTPException(status_code=400, detail=f"{key} must be between {lo} and {hi}.")
+            patch_payload[key] = raw[key]
+
+    bool_keys = (
+        "allow_public_posts",
+        "allow_direct_messages",
+        "allow_cold_dms",
+        "allow_self_profile_edit",
+        "allow_self_follow",
+    )
+    for key in bool_keys:
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise HTTPException(status_code=400, detail=f"{key} must be a boolean.")
+            patch_payload[key] = raw[key]
+
+    if not patch_payload:
+        raise HTTPException(status_code=400, detail="No valid governance fields provided.")
+
+    try:
+        with start_reef_span(
+            "aegispub.update_governance",
+            {"reef.agent_profile": clean_handle, "http.request.method": "PATCH"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.patch(
+                    f"{base_url}/api/v1/actors/{clean_handle}/governance",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                    json=patch_payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        out_code = code if code in (400, 403, 404, 422) else 502
+        detail = exc.response.text[:300] if exc.response is not None else str(exc)
+        raise HTTPException(status_code=out_code, detail=f"AegisPub governance update failed: {detail}") from None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub governance update failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type="commons.aegispub.governance_updated",
+        target=clean_handle,
+        decision="allow",
+        metadata=patch_payload,
+    )
+    return {"ok": True, "handle": clean_handle, "governance": data if isinstance(data, dict) else patch_payload}
+
+
+def _normalize_follow_target_handle(raw_handle: str) -> str:
+    cleaned = (raw_handle or "").strip().lstrip("@").lower()
+    if not cleaned or ":" in cleaned or "/" in cleaned or ".." in cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid Fediverse handle (e.g. @alice@mastodon.social).",
+        )
+    if "@" in cleaned:
+        parts = cleaned.split("@")
+        if len(parts) != 2 or not parts[0] or not parts[1] or "." not in parts[1]:
+            raise HTTPException(
+                status_code=400,
+                detail="Enter a valid Fediverse handle (e.g. @alice@mastodon.social).",
+            )
+    return cleaned
+
+
+@router.get("/api/commons/aegispub/actors/{handle}/following")
+async def api_aegispub_list_following(handle: str, request: Request):
+    """List Fediverse accounts followed by an AegisPub agent."""
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        return {"ok": True, "handle": handle, "following": []}
+    clean_handle = handle.strip().lstrip("@").split("@")[0].lower()
+    if not clean_handle or "/" in clean_handle or ".." in clean_handle:
+        raise HTTPException(status_code=400, detail="Invalid actor handle.")
+    try:
+        with start_reef_span(
+            "aegispub.list_following",
+            {"reef.agent_profile": clean_handle, "http.request.method": "GET"},
+        ):
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    f"{base_url}/api/v1/actors/{clean_handle}/following",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                )
+                if resp.status_code == 404:
+                    return {"ok": True, "handle": clean_handle, "following": []}
+                resp.raise_for_status()
+                data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Unable to fetch AegisPub following list: {exc}") from exc
+    items = data.get("following") if isinstance(data, dict) else []
+    return {"ok": True, "handle": clean_handle, "following": items if isinstance(items, list) else []}
+
+
+@router.post("/api/commons/aegispub/actors/{handle}/follow")
+async def api_aegispub_follow_actor(handle: str, request: Request):
+    """Follow a local or remote Fediverse account from an AegisPub agent."""
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    clean_handle = handle.strip().lstrip("@").split("@")[0].lower()
+    if not clean_handle or "/" in clean_handle or ".." in clean_handle:
+        raise HTTPException(status_code=400, detail="Invalid actor handle.")
+    body = await request.json() if await request.body() else {}
+    target_handle = _normalize_follow_target_handle(str(body.get("target_handle") or ""))
+    try:
+        with start_reef_span(
+            "aegispub.follow_actor",
+            {"reef.agent_profile": clean_handle, "aegis.target": target_handle, "http.request.method": "POST"},
+        ):
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{base_url}/api/v1/actors/{clean_handle}/follow",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                    json={"target_handle": target_handle},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        out_code = code if code in (400, 403, 404, 422) else 502
+        detail = exc.response.text[:300] if exc.response is not None else str(exc)
+        raise HTTPException(status_code=out_code, detail=f"AegisPub follow failed: {detail}") from None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub follow failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type="commons.aegispub.actor_followed",
+        target=f"{clean_handle}->{target_handle}",
+        decision="allow",
+        metadata={"handle": clean_handle, "target_handle": target_handle, "state": data.get("state")},
+    )
+    return {"ok": True, "handle": clean_handle, "target_handle": target_handle, **(data if isinstance(data, dict) else {})}
+
+
+@router.delete("/api/commons/aegispub/actors/{handle}/follow")
+async def api_aegispub_unfollow_actor(handle: str, request: Request, target_handle: str | None = None):
+    """Unfollow a local or remote Fediverse account from an AegisPub agent."""
+    _require_tenant_admin(request)
+    base_url, admin_key, _ = _aegispub_config()
+    if not base_url or not admin_key:
+        raise HTTPException(status_code=503, detail="AegisPub governance bridge is not configured.")
+    clean_handle = handle.strip().lstrip("@").split("@")[0].lower()
+    if not clean_handle or "/" in clean_handle or ".." in clean_handle:
+        raise HTTPException(status_code=400, detail="Invalid actor handle.")
+    raw_target = target_handle
+    if not raw_target:
+        raw_body = await request.body()
+        if raw_body:
+            body = json.loads(raw_body)
+            if isinstance(body, dict):
+                raw_target = str(body.get("target_handle") or "")
+    normalized = _normalize_follow_target_handle(str(raw_target or ""))
+    try:
+        with start_reef_span(
+            "aegispub.unfollow_actor",
+            {"reef.agent_profile": clean_handle, "aegis.target": normalized, "http.request.method": "DELETE"},
+        ):
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.request(
+                    "DELETE",
+                    f"{base_url}/api/v1/actors/{clean_handle}/follow",
+                    headers=inject_trace_headers(
+                        {"Authorization": f"Bearer {admin_key}", "Accept": "application/json"}
+                    ),
+                    json={"target_handle": normalized},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        out_code = code if code in (400, 403, 404, 422) else 502
+        detail = exc.response.text[:300] if exc.response is not None else str(exc)
+        raise HTTPException(status_code=out_code, detail=f"AegisPub unfollow failed: {detail}") from None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AegisPub unfollow failed: {exc}") from exc
+
+    tenant_id = _request_tenant_id(request)
+    auth_ctx = getattr(request.state, "auth", None)
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=auth_ctx.user_id if auth_ctx else "operator",
+        event_type="commons.aegispub.actor_unfollowed",
+        target=f"{clean_handle}->{normalized}",
+        decision="allow",
+        metadata={"handle": clean_handle, "target_handle": normalized},
+    )
+    return {"ok": True, "handle": clean_handle, "target_handle": normalized, **(data if isinstance(data, dict) else {})}
 
 
 # ---------------------------------------------------------------------------
