@@ -148,6 +148,23 @@ aegispub:
       cpu: "500m"
       memory: "256Mi"
 
+# 10b. Optional Pure-Go Matrix E2EE Sidecar (mautrix-go + Postgres SQLCryptoStore)
+matrixE2ee:
+  enabled: false
+  replicas: 1
+  image: ghcr.io/eidolonlabs-ai/matrix-e2ee:0.1.0
+  port: 8092
+  homeserverUrl: ""
+  database: matrix_e2ee
+  autoJoinInvites: false
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+
 # 11. Optional Kubernetes Ingress (enables trusted HTTPS on OrbStack *.k8s.orb.local or cloud ALB/GCE/NGINX)
 ingress:
   enabled: false

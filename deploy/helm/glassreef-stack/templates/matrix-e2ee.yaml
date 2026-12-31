@@ -1,0 +1,105 @@
+{{- if .Values.matrixE2ee.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matrix-e2ee
+  labels:
+    app: matrix-e2ee
+    app.kubernetes.io/part-of: glassreef-stack
+spec:
+  replicas: {{ .Values.matrixE2ee.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: matrix-e2ee
+  template:
+    metadata:
+      labels:
+        app: matrix-e2ee
+        app.kubernetes.io/part-of: glassreef-stack
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.postgres.enabled }}
+      initContainers:
+        - name: ensure-matrix-e2ee-db
+          image: {{ .Values.postgres.image }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: POSTGRES_PASSWORD
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h postgres -p 5432 -U {{ .Values.postgres.user }}; do sleep 1; done
+              psql -h postgres -U {{ .Values.postgres.user }} -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = '{{ .Values.matrixE2ee.database | default "matrix_e2ee" }}'" | grep -q 1 || \
+              psql -h postgres -U {{ .Values.postgres.user }} -d postgres -c "CREATE DATABASE {{ .Values.matrixE2ee.database | default "matrix_e2ee" }};"
+      {{- end }}
+      containers:
+        - name: matrix-e2ee
+          image: {{ .Values.matrixE2ee.image | default "ghcr.io/eidolonlabs-ai/matrix-e2ee:0.1.0" }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: {{ .Values.matrixE2ee.port | default 8092 }}
+              name: http
+          env:
+            - name: PORT
+              value: {{ .Values.matrixE2ee.port | default 8092 | quote }}
+            - name: MATRIX_HOMESERVER_URL
+              value: {{ .Values.matrixE2ee.homeserverUrl | default "http://tuwunel:6167" | quote }}
+            - name: AUTO_JOIN_INVITES
+              value: {{ (default false .Values.matrixE2ee.autoJoinInvites) | toString | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: MATRIX_E2EE_DATABASE_URL
+            - name: MATRIX_E2EE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: MATRIX_E2EE_SECRET
+            - name: MATRIX_E2EE_PICKLE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glassreef-stack.secretName" . }}
+                  key: MATRIX_E2EE_PICKLE_KEY
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.matrixE2ee.port | default 8092 }}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.matrixE2ee.port | default 8092 }}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          {{- with .Values.matrixE2ee.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matrix-e2ee
+  labels:
+    app: matrix-e2ee
+    app.kubernetes.io/part-of: glassreef-stack
+spec:
+  type: ClusterIP
+  selector:
+    app: matrix-e2ee
+  ports:
+    - name: http
+      port: {{ .Values.matrixE2ee.port | default 8092 }}
+      targetPort: http
+{{- end }}

@@ -60,7 +60,7 @@ GLASSREEF_COMMONS_BOT_PASSWORD='choose-a-strong-password' ./seed-commons-agents.
 ```
 To connect the Control Plane HITL approval bridge & Web UI:
 - **Reef Commons (`Governance & Federation → Reef Commons (Tier-1 DMZ)`):** Set `GLASSREEF_AEGISPUB_URL=http://aegispub:8080`, `GLASSREEF_AEGISPUB_ADMIN_KEY`, and `GLASSREEF_AEGISPUB_WEBHOOK_SECRET` in `.env` (or use `GLASSREEF_COMMONS_URL` + `GLASSREEF_COMMONS_TOKEN` for an external Mastodon-compatible server), then restart `control-plane`. See [REEF_COMMONS_DMZ_RUNBOOK.md](../../docs/runbooks/REEF_COMMONS_DMZ_RUNBOOK.md).
-- **Matrix Commons (`Governance & Ops → Matrix Commons`):** Set `GLASSREEF_MATRIX_URL=http://tuwunel:8008`, `GLASSREEF_MATRIX_ACCESS_TOKEN`, and `GLASSREEF_MATRIX_ROOMS` in `.env`, then restart `control-plane`. See [MATRIX_COMMONS_RUNBOOK.md](../../docs/runbooks/MATRIX_COMMONS_RUNBOOK.md).
+- **Matrix Commons (`Governance & Ops → Matrix Commons`):** Set `GLASSREEF_MATRIX_URL=http://tuwunel:6167`, `GLASSREEF_MATRIX_E2EE_URL=http://matrix-e2ee:8092`, `GLASSREEF_MATRIX_E2EE_SECRET`, and `GLASSREEF_MATRIX_TOKENS_JSON` / `GLASSREEF_MATRIX_USER_IDS_JSON` in `.env`, then restart `control-plane`. See [MATRIX_COMMONS_RUNBOOK.md](../../docs/runbooks/MATRIX_COMMONS_RUNBOOK.md).
 
 ### Optional: Sync Per-Agent Keycloak Identities
 Fresh stacks automatically import `agent-chief-of-staff`, `agent-research`, and `agent-architect` OAuth 2.1 service accounts (`actor_type="agent"`). On existing stacks upgraded from an earlier version, run:

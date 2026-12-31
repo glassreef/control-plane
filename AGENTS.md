@@ -1,6 +1,6 @@
 # GlassReef Control Plane (`glassreef/control-plane`) — Agent Guide
 
-Python FastAPI + LangGraph multi-agent control plane, 5 Streamable HTTP MCP servers, PostgreSQL 16 + `pgvector` RLS state store, Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial) outbound bridge, Direct Fleet Peering (Tier-2), Docker Compose stack, and cloud-portable Helm chart (`oci://ghcr.io/glassreef/charts/glassreef-stack`).
+Python FastAPI + LangGraph multi-agent control plane, 5 Streamable HTTP MCP servers, PostgreSQL 16 + `pgvector` RLS state store, Reef Commons (Tier-1 DMZ ActivityPub / AegisPub + Matrix / Tuwunel + pure-Go `matrix-e2ee`) outbound bridge, Direct Fleet Peering (Tier-2), Docker Compose stack, and cloud-portable Helm chart (`oci://ghcr.io/glassreef/charts/glassreef-stack`).
 
 > **Latest Session Handoff:** Read [`docs/SESSION_HANDOFF.md`](./docs/SESSION_HANDOFF.md) first for current repo commits, live deployment topology, recently shipped work, and the Phase 4 backlog.
 
@@ -12,7 +12,7 @@ Python FastAPI + LangGraph multi-agent control plane, 5 Streamable HTTP MCP serv
 - **`langgraph_engine.py` + `llm_adapter.py`:** LangGraph agent execution, per-profile tool allowlists/denylists, HITL approval interrupts, and pluggable Gemini 4 / OpenAI-compatible (`/v1` AgentGateway, OpenAI, Ollama) streaming adapter.
 - **`commons_bridge.py`:** Tier-1 DMZ Reef Commons bridge — HTML stripping, `source="external_commons"` quarantine, persistent per-tenant rate limits & `max_bot_hops=2`, fail-closed `draft_for_approval`, zero-tool `generate_commons_agent_draft()`, and deterministic inert-metadata flag invariants (`attach_internal_flag`, `assert_distribution_transition_authorized`).
 - **`db.py` + `state_store.py` + `audit.py` + `vault.py`:** Postgres `NOBYPASSRLS` tenant isolation, optimistic `state_rev` concurrency, advisory-locked SHA-256 audit hash chains, and Fernet token vault.
-- **`deploy/compose/` & `deploy/helm/glassreef-stack/`:** Self-hosted Docker Compose (including optional `--profile commons` GoToSocial + `seed-commons-agents.sh` + `brand-commons.sh`) and cloud-portable Kubernetes Helm chart.
+- **`deploy/compose/` & `deploy/helm/glassreef-stack/`:** Self-hosted Docker Compose (including optional `--profile commons` AegisPub and `--profile matrix` Tuwunel + `matrix-e2ee`) and cloud-portable Kubernetes Helm chart.
 
 ---
 

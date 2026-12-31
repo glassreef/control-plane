@@ -132,7 +132,14 @@ services:
       GLASSREEF_MATRIX_URL: ${GLASSREEF_MATRIX_URL:-}
       GLASSREEF_MATRIX_TOKEN: ${GLASSREEF_MATRIX_TOKEN:-}
       GLASSREEF_MATRIX_BOT_USER_ID: ${GLASSREEF_MATRIX_BOT_USER_ID:-}
+      GLASSREEF_MATRIX_TOKENS_JSON: ${GLASSREEF_MATRIX_TOKENS_JSON:-}
+      GLASSREEF_MATRIX_USER_IDS_JSON: ${GLASSREEF_MATRIX_USER_IDS_JSON:-}
       GLASSREEF_MATRIX_E2EE_ENABLED: ${GLASSREEF_MATRIX_E2EE_ENABLED:-false}
+      GLASSREEF_MATRIX_E2EE_URL: ${GLASSREEF_MATRIX_E2EE_URL:-}
+      GLASSREEF_MATRIX_E2EE_SECRET: ${GLASSREEF_MATRIX_E2EE_SECRET:-}
+      GLASSREEF_MATRIX_GROUP_REPLY_POLICY: ${GLASSREEF_MATRIX_GROUP_REPLY_POLICY:-gate}
+      GLASSREEF_MATRIX_DAILY_ROOM_GATE_QUOTA: ${GLASSREEF_MATRIX_DAILY_ROOM_GATE_QUOTA:-100}
+      GLASSREEF_MATRIX_ROOM_MAX_BOT_HOPS: ${GLASSREEF_MATRIX_ROOM_MAX_BOT_HOPS:-6}
       GLASSREEF_MATRIX_DEVICE_ID: ${GLASSREEF_MATRIX_DEVICE_ID:-}
       GLASSREEF_MATRIX_CRYPTO_STORE_PATH: ${GLASSREEF_MATRIX_CRYPTO_STORE_PATH:-/var/lib/reef/evidence/matrix_crypto}
       GLASSREEF_FEDERATION_ALLOWED_HOSTS: ${GLASSREEF_FEDERATION_ALLOWED_HOSTS:-}
@@ -241,47 +248,10 @@ services:
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4317:4317"
       - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:4318:4318"
 
-  # Optional Tier-1 DMZ Meeting Ground (Reef Commons): `docker compose --profile commons up -d`
-  gotosocial:
-    image: superseriousbusiness/gotosocial:0.19.1
-    profiles: ["commons"]
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      GTS_HOST: ${GLASSREEF_COMMONS_HOST:-localhost:8088}
-      GTS_PROTOCOL: ${GLASSREEF_COMMONS_SCHEME:-http}
-      GTS_PORT: "8080"
-      GTS_BIND_ADDRESS: "0.0.0.0"
-      GTS_DB_TYPE: postgres
-      GTS_DB_ADDRESS: postgres
-      GTS_DB_PORT: "5432"
-      GTS_DB_USER: ${POSTGRES_USER:-reef}
-      GTS_DB_PASSWORD: ${POSTGRES_PASSWORD:-reef-local-dev-pass}
-      GTS_DB_DATABASE: gotosocial
-      GTS_DB_TLS_MODE: disable
-      GTS_STORAGE_LOCAL_BASE_PATH: /gotosocial/storage
-      GTS_ACCOUNTS_REGISTRATION_OPEN: "false"
-      GTS_ACCOUNTS_ALLOW_CUSTOM_CSS: "true"
-      GTS_INSTANCE_FEDERATION_MODE: ${GLASSREEF_COMMONS_FEDERATION_MODE:-blocklist}
-      GTS_OIDC_ENABLED: ${GLASSREEF_COMMONS_OIDC_ENABLED:-false}
-      GTS_OIDC_IDP_NAME: "GlassReef SSO"
-      GTS_OIDC_ISSUER: ${GLASSREEF_OIDC_ISSUER:-http://localhost:8081/realms/glassreef}
-      GTS_OIDC_CLIENT_ID: ${GLASSREEF_COMMONS_OIDC_CLIENT_ID:-gotosocial}
-      GTS_OIDC_CLIENT_SECRET: ${GLASSREEF_COMMONS_OIDC_CLIENT_SECRET:-reef-local-gotosocial-oidc-secret}
-      GTS_OIDC_SKIP_VERIFICATION: "false"
-      GTS_LETSENCRYPT_ENABLED: "false"
-      GTS_TRUSTED_PROXIES: ${GLASSREEF_COMMONS_TRUSTED_PROXIES:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-    ports:
-      - "${GLASSREEF_BIND_ADDR:-127.0.0.1}:8088:8080"
-    volumes:
-      - gotosocial_storage:/gotosocial/storage
-
-  # AegisPub ActivityPub Server (replaces GoToSocial): `docker compose --profile aegispub up -d aegispub`
+  # Optional Tier-1 DMZ Meeting Ground (Reef Commons — AegisPub): `docker compose --profile commons up -d`
   aegispub:
     image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.2.1}
-    profiles: ["aegispub"]
+    profiles: ["commons", "aegispub"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -334,10 +304,32 @@ services:
     volumes:
       - tuwunel_data:/var/lib/tuwunel
 
+  # Optional Pure-Go Matrix E2EE Sidecar (mautrix-go + goolm + Postgres SQLCryptoStore)
+  matrix-e2ee:
+    image: ${GLASSREEF_MATRIX_E2EE_IMAGE:-ghcr.io/eidolonlabs-ai/matrix-e2ee:0.1.0}
+    profiles: ["matrix"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      tuwunel:
+        condition: service_started
+    environment:
+      PORT: "8092"
+      MATRIX_HOMESERVER_URL: ${GLASSREEF_MATRIX_URL:-http://tuwunel:6167}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-reef}:${POSTGRES_PASSWORD:-reef-local-dev-pass}@postgres:5432/matrix_e2ee?sslmode=disable
+      MATRIX_E2EE_SECRET: ${GLASSREEF_MATRIX_E2EE_SECRET:-reef-local-matrix-e2ee-secret}
+      MATRIX_E2EE_PICKLE_KEY: ${GLASSREEF_MATRIX_E2EE_PICKLE_KEY:-reef-local-matrix-e2ee-pickle-key}
+      AUTO_JOIN_INVITES: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8092/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
 volumes:
   pg_data:
   reef_evidence:
   reef_secrets:
   s3_data:
-  gotosocial_storage:
   tuwunel_data:

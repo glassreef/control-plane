@@ -1,7 +1,7 @@
 """Unified Tier-1 DMZ Channel API routes (`/api/dmz/*`).
 
 Protocol-agnostic endpoints for any registered `Tier1ChannelAdapter`
-(ActivityPub / GoToSocial, Matrix / Tuwunel, or custom social/group-chat adapters).
+(ActivityPub / AegisPub, Matrix / Tuwunel, or custom social/group-chat adapters).
 All mutating routes enforce `require_tenant_admin` (rejecting both non-admin
 members and `actor_type="agent"` service-account tokens with HTTP 403).
 """
@@ -106,18 +106,19 @@ async def api_dmz_list_channels(request: Request):
     channels = []
     for adapter in list_dmz_adapters():
         st = get_dmz_channel_status(adapter, tenant_id)
-        channels.append(
-            {
-                "channel_id": st["channel_id"],
-                "capabilities": st["capabilities"],
-                "configured": st["configured"],
-                "metadata": st["metadata"],
-                "reply_mode": st["reply_mode"],
-                "federation_mode": st["federation_mode"],
-                "pending_count": len(st["pending_drafts"]),
-                "total_drafts": st["total_drafts"],
-            }
-        )
+        item = {
+            "channel_id": st["channel_id"],
+            "capabilities": st["capabilities"],
+            "configured": st["configured"],
+            "metadata": st["metadata"],
+            "reply_mode": st["reply_mode"],
+            "federation_mode": st["federation_mode"],
+            "pending_count": len(st["pending_drafts"]),
+            "total_drafts": st["total_drafts"],
+        }
+        if "pending_invites" in st:
+            item["pending_invites"] = st["pending_invites"]
+        channels.append(item)
     return {"ok": True, "channels": channels}
 
 
@@ -251,6 +252,75 @@ async def api_dmz_send_message(channel_id: str, request: Request):
     except Exception as exc:
         _raise_upstream_dmz_error("DMZ send", exc)
     return {"ok": True, "posted": posted}
+
+
+@router.post("/api/dmz/matrix/rooms/join")
+async def api_dmz_matrix_join_room(request: Request):
+    """Explicitly join a Matrix room or accept an invite (human admin only)."""
+    _require_tenant_admin(request)
+    adapter = _resolve_adapter_or_404("matrix")
+    if not adapter.is_configured():
+        raise HTTPException(status_code=501, detail="GLASSREEF_MATRIX_URL is not configured.")
+    tenant_id = _request_tenant_id(request)
+    body = await request.json()
+    room_id = str(body.get("room_id") or body.get("room_alias") or "").strip()
+    profile = (body.get("profile") or "").strip().lower() or None
+    token = adapter.resolve_send_token(profile=profile, override_token=body.get("access_token"))
+    if not token or not room_id:
+        raise HTTPException(
+            status_code=400,
+            detail="access_token (or GLASSREEF_MATRIX_TOKEN) and room_id (or room_alias) are required.",
+        )
+
+    from audit import record_audit_event
+    from dmz.adapters.matrix import get_matrix_base_url, get_matrix_profile_user_id
+    from dmz.adapters.matrix_e2ee import join_matrix_room
+    from dmz.engine import _append_room_history, _get_channel_state, clear_pending_matrix_invite
+
+    try:
+        joined = await join_matrix_room(
+            base_url=get_matrix_base_url(),
+            access_token=token,
+            room_id_or_alias=room_id,
+            user_id=get_matrix_profile_user_id(profile) or None,
+        )
+    except Exception as exc:
+        _raise_upstream_dmz_error("Matrix join room", exc)
+
+    resolved_room = str(joined.get("room_id") or room_id)
+    clear_pending_matrix_invite(tenant_id, resolved_room, profile=profile)
+    clear_pending_matrix_invite(tenant_id, room_id, profile=profile)
+
+    backfill_events = joined.pop("backfill_events", None) or []
+    if backfill_events:
+        st_bf = store.load(tenant_id=tenant_id)
+        cs_bf = _get_channel_state(st_bf, adapter, create=True)
+        for bf_rid, bf_ev in backfill_events:
+            content = (bf_ev or {}).get("content") or {}
+            _append_room_history(
+                cs_bf,
+                room_id=bf_rid,
+                event_id=str(bf_ev.get("event_id") or ""),
+                sender=str(bf_ev.get("sender") or "unknown"),
+                text=str(content.get("body") or ""),
+                direction="inbound",
+            )
+        store.save(st_bf, tenant_id=tenant_id)
+
+    record_audit_event(
+        tenant_id=tenant_id,
+        actor_type="human",
+        actor_id=_actor_id(request),
+        event_type="matrix.room.joined",
+        target=resolved_room,
+        decision="allow",
+        metadata={
+            "room_id": resolved_room,
+            "profile": profile or "chief_of_staff",
+            "e2ee_enabled": bool(joined.get("e2ee_enabled")),
+        },
+    )
+    return {"ok": True, "joined": joined}
 
 
 # ---------------------------------------------------------------------------

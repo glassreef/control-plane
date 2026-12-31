@@ -526,19 +526,23 @@ def list_dmz_identities(adapters: list[Tier1ChannelAdapter], tenant_id: str) -> 
     if not slugs:
         slugs = ["chief_of_staff", "research", "architect"]
 
+    from dmz.adapters.matrix import get_matrix_profile_user_ids
+
+    matrix_uids = get_matrix_profile_user_ids()
     result: list[dict[str, Any]] = []
     reply_mode = get_reply_mode()
     for slug in slugs:
         prof = profiles_map.get(slug) or {}
         saved = stored.get(slug) or {}
         handle_slug = str(saved.get("handle") or slug).strip().lower().replace("-", "_")
+        configured_mxid = matrix_uids.get(slug.lower()) or f"@{handle_slug}:{matrix_host}"
         result.append(
             {
                 "profile": slug,
                 "display_name": str(prof.get("display_name") or slug.replace("_", " ").replace("-", " ").title()),
                 "handle": handle_slug,
                 "activitypub_handle": f"@{handle_slug}@{commons_host}",
-                "matrix_handle": f"@{handle_slug}:{matrix_host}",
+                "matrix_handle": configured_mxid,
                 "profile_url": f"https://{commons_host}/@{handle_slug}",
                 "public_persona": str(saved.get("public_persona") or prof.get("description") or ""),
                 "public_bio": str(saved.get("public_bio") or ""),

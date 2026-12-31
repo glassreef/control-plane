@@ -1,4 +1,4 @@
-"""Reef Commons (Tier-1 DMZ ActivityPub / GoToSocial) management & HITL approval routes."""
+"""Reef Commons (Tier-1 DMZ ActivityPub / AegisPub) management & HITL approval routes."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request

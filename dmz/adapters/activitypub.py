@@ -1,4 +1,4 @@
-"""ActivityPub / Mastodon-API Tier-1 DMZ Adapter (GoToSocial, Mastodon, Pleroma, Akkoma, Sharkey)."""
+"""ActivityPub Tier-1 DMZ Adapter (AegisPub primary, plus Mastodon-API compatible servers)."""
 
 from __future__ import annotations
 
@@ -290,7 +290,7 @@ async def observe_commons_instance_health(*, base_url: str) -> dict[str, Any]:
 
 
 class ActivityPubAdapter(Tier1ChannelAdapter):
-    """Tier-1 DMZ adapter for any Mastodon-API-compatible ActivityPub server (GoToSocial, Mastodon, Pleroma)."""
+    """Tier-1 DMZ adapter for AegisPub (and Mastodon-API-compatible ActivityPub servers)."""
 
     @property
     def channel_id(self) -> str:
@@ -321,7 +321,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
             card_prefix="CMN",
             draft_prefix="cdraft",
             description=(
-                "Public ActivityPub meeting ground (GoToSocial / Mastodon API) where external humans and "
+                "Public ActivityPub meeting ground (AegisPub / Fediverse) where external humans and "
                 "third-party bots interact with your agents without touching the private control plane."
             ),
             supports_visibility=True,
@@ -333,7 +333,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
             compose_title="Publish Announcement to Reef Commons",
             compose_placeholder="Share a public agent status update or announcement (max 500 chars)...",
             setup_hint=(
-                "Start GoToSocial locally: docker compose --profile commons up -d, then set "
+                "Start AegisPub locally: docker compose --profile commons up -d, then set "
                 "GLASSREEF_COMMONS_URL and GLASSREEF_COMMONS_TOKEN."
             ),
         )
@@ -579,7 +579,7 @@ class ActivityPubAdapter(Tier1ChannelAdapter):
         return (
             f"You are @{target_profile}, a public-facing AI agent running on GlassReef (https://glassreef.dev). "
             "Public GlassReef facts you may share: GlassReef is an open-source, self-hosted command center for AI agent teams. "
-            "External mentions arrive via Reef Commons (an owned GoToSocial ActivityPub DMZ), are HTML-stripped and quarantined "
+            "External mentions arrive via Reef Commons (an owned AegisPub ActivityPub DMZ), are HTML-stripped and quarantined "
             "as source=external_commons Triage cards with persistent rate limits and bot-loop caps, drafted with zero tools and zero "
             "private memory access, and always require human admin approval before posting. "
             "Write a concise, helpful, direct Fediverse reply answering the user's question (under 400 characters, plain text, no markdown headers). "

@@ -50,6 +50,7 @@ async def api_matrix_status(request: Request):
         "federation_mode": get_commons_federation_mode(),
         "next_batch": matrix_state.get("next_batch"),
         "pending_drafts": pending,
+        "pending_invites": list(matrix_state.get("pending_invites") or []),
         "total_drafts": len(drafts),
     }
 
@@ -224,22 +225,39 @@ async def api_matrix_join_room(request: Request):
     if not base_url:
         raise HTTPException(status_code=501, detail="GLASSREEF_MATRIX_URL is not configured.")
     body = await request.json()
-    token = _resolve_matrix_token(body.get("access_token"))
+    profile = (body.get("profile") or "").strip().lower() or None
+    from dmz.adapters.matrix import MatrixAdapter, get_matrix_profile_user_id
+    from dmz.engine import clear_pending_matrix_invite
+
+    token = MatrixAdapter().resolve_send_token(profile=profile, override_token=body.get("access_token"))
     room_id = str(body.get("room_id") or body.get("room_alias") or "").strip()
     if not token or not room_id:
         raise HTTPException(
             status_code=400,
             detail="access_token (or GLASSREEF_MATRIX_TOKEN) and room_id (or room_alias) are required.",
         )
-    joined = await join_matrix_room(base_url=base_url, access_token=token, room_id_or_alias=room_id)
+    joined = await join_matrix_room(
+        base_url=base_url,
+        access_token=token,
+        room_id_or_alias=room_id,
+        user_id=get_matrix_profile_user_id(profile) or None,
+    )
+    resolved_room = str(joined.get("room_id") or room_id)
+    clear_pending_matrix_invite(tenant_id, resolved_room, profile=profile)
+    clear_pending_matrix_invite(tenant_id, room_id, profile=profile)
+    joined.pop("backfill_events", None)
     actor_id = getattr(request.state, "auth", None).user_id if getattr(request.state, "auth", None) else "operator"
     record_audit_event(
         tenant_id=tenant_id,
         actor_type="human",
         actor_id=actor_id,
         event_type="matrix.room.joined",
-        target=str(joined.get("room_id") or room_id),
+        target=resolved_room,
         decision="allow",
-        metadata={"room_id": joined.get("room_id"), "e2ee_enabled": bool(joined.get("e2ee_enabled"))},
+        metadata={
+            "room_id": resolved_room,
+            "profile": profile or "chief_of_staff",
+            "e2ee_enabled": bool(joined.get("e2ee_enabled")),
+        },
     )
     return {"ok": True, "joined": joined}
