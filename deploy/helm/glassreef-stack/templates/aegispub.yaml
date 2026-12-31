@@ -45,7 +45,7 @@ spec:
       {{- end }}
       containers:
         - name: aegispub
-          image: {{ .Values.aegispub.image | default "ghcr.io/eidolonlabs-ai/aegispub:0.2.1" }}
+          image: {{ .Values.aegispub.image | default "ghcr.io/eidolonlabs-ai/aegispub:0.2.2" }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           ports:
             - containerPort: 8080

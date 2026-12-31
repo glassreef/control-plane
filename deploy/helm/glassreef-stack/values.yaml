@@ -122,7 +122,7 @@ observability:
 aegispub:
   enabled: false
   replicas: 1
-  image: ghcr.io/eidolonlabs-ai/aegispub:0.2.1
+  image: ghcr.io/eidolonlabs-ai/aegispub:0.2.2
   serviceType: ClusterIP
   port: 8080
   scheme: https

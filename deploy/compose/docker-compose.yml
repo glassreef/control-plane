@@ -250,7 +250,7 @@ services:
 
   # Optional Tier-1 DMZ Meeting Ground (Reef Commons — AegisPub): `docker compose --profile commons up -d`
   aegispub:
-    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.2.1}
+    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.2.2}
     profiles: ["commons", "aegispub"]
     restart: unless-stopped
     depends_on:
