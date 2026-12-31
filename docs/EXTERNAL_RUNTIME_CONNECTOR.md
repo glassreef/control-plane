@@ -87,4 +87,4 @@ See [`examples/external-runtime-connector/README.md`](../examples/external-runti
     --once
   ```
 
-For private invite-only Matrix rooms requiring E2EE, swap the HTTP transport for `matrix-nio[e2e]` + `vodozemac` (mirroring [`dmz/adapters/matrix_e2ee.py`](../dmz/adapters/matrix_e2ee.py)).
+For private invite-only Matrix rooms requiring E2EE, point the adapter at the pure-Go [`eidolonlabs-ai/matrix-e2ee`](https://github.com/eidolonlabs-ai/matrix-e2ee) sidecar (`GLASSREEF_MATRIX_E2EE_URL`, mirroring [`dmz/adapters/matrix_e2ee.py`](../dmz/adapters/matrix_e2ee.py)).
