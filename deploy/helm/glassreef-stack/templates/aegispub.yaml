@@ -45,7 +45,7 @@ spec:
       {{- end }}
       containers:
         - name: aegispub
-          image: {{ .Values.aegispub.image | default "ghcr.io/eidolonlabs-ai/aegispub:0.2.2" }}
+          image: {{ .Values.aegispub.image | default "ghcr.io/eidolonlabs-ai/aegispub:0.2.5" }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           ports:
             - containerPort: 8080
@@ -63,6 +63,8 @@ spec:
               value: {{ .Values.aegispub.instanceName | default "GlassReef Commons (AegisPub)" | quote }}
             - name: AEGIS_REGISTRATION_MODE
               value: {{ .Values.aegispub.registrationMode | default "closed" | quote }}
+            - name: AEGIS_MEDIA_BACKEND
+              value: {{ .Values.aegispub.mediaBackend | default "db" | quote }}
             - name: AEGIS_TRUST_PROXY_HEADERS
               value: {{ (default true .Values.aegispub.trustProxyHeaders) | toString | quote }}
             - name: AEGIS_THEME

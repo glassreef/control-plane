@@ -252,7 +252,7 @@ services:
 
   # Optional Tier-1 DMZ Meeting Ground (Reef Commons — AegisPub): `docker compose --profile commons up -d`
   aegispub:
-    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.2.2}
+    image: ${AEGISPUB_IMAGE:-ghcr.io/eidolonlabs-ai/aegispub:0.2.5}
     profiles: ["commons", "aegispub"]
     restart: unless-stopped
     depends_on:
@@ -267,6 +267,7 @@ services:
       AEGIS_ACCOUNT_DOMAIN: ${GLASSREEF_COMMONS_HOST:-commons.glassreef.net}
       AEGIS_INSTANCE_NAME: "GlassReef Commons (AegisPub)"
       AEGIS_REGISTRATION_MODE: "closed"
+      AEGIS_MEDIA_BACKEND: ${AEGIS_MEDIA_BACKEND:-db}
       AEGIS_TRUST_PROXY_HEADERS: "true"
       AEGIS_THEME: ${AEGIS_THEME:-slate}
       AEGIS_THEME_MODE: ${AEGIS_THEME_MODE:-auto}

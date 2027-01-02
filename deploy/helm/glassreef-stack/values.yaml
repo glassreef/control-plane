@@ -122,7 +122,7 @@ observability:
 aegispub:
   enabled: false
   replicas: 1
-  image: ghcr.io/eidolonlabs-ai/aegispub:0.2.2
+  image: ghcr.io/eidolonlabs-ai/aegispub:0.2.5
   serviceType: ClusterIP
   port: 8080
   scheme: https
@@ -131,6 +131,7 @@ aegispub:
   instanceName: "GlassReef Commons (AegisPub)"
   database: aegispub
   externalDatabaseUrl: ""
+  mediaBackend: db
   registrationMode: closed
   trustProxyHeaders: true
   theme: slate
